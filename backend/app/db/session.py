@@ -53,6 +53,49 @@ def _migrate_and_tag_seeds(target_engine=None) -> None:
                 conn.execute(text("ALTER TABLE papers ADD COLUMN owner_id VARCHAR(64) DEFAULT NULL"))
 
 
+DEFAULT_SEED_QUESTIONS: list[dict] = [
+    {
+        "question_text": "Explain the role of a process scheduler in an operating system.",
+        "question_type": "SHORT_ANSWER",
+        "marks": 5,
+        "unit": "Unit 1",
+        "subject": "Operating Systems",
+        "topic": "Scheduling Algorithms",
+        "difficulty": "MEDIUM",
+        "bloom_level": "UNDERSTAND",
+        "source": "seed",
+        "options": None,
+        "correct_answer": None,
+        "explanation": "Answer should describe process ordering and CPU allocation.",
+        "validation_status": "valid",
+        "metadata_json": {"source": "seed"},
+    },
+    {
+        "question_text": "What is the purpose of normalization in a database design?",
+        "question_type": "SHORT_ANSWER",
+        "marks": 5,
+        "unit": "Unit 2",
+        "subject": "Database Management Systems",
+        "topic": "Normalization",
+        "difficulty": "MEDIUM",
+        "bloom_level": "UNDERSTAND",
+        "source": "seed",
+        "options": None,
+        "correct_answer": None,
+        "explanation": "Answer should mention reducing redundancy and anomalies.",
+        "validation_status": "valid",
+        "metadata_json": {"source": "seed"},
+    },
+]
+
+
+def set_engine(new_engine) -> None:
+    """Allow updating global engine and SessionLocal binding."""
+    global engine, SessionLocal
+    engine = new_engine
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+
+
 def seed_bank_if_empty(target_engine=None) -> int:
     """Populate default seed questions on a fresh database."""
     eng = target_engine or engine
@@ -61,32 +104,66 @@ def seed_bank_if_empty(target_engine=None) -> int:
     with session_factory() as session:
         count = session.query(Question).count()
         if count == 0:
-            question_bank_path = Path(__file__).resolve().parents[3] / "data" / "sample" / "question_bank.json"
-            if not question_bank_path.exists():
-                question_bank_path = Path("data/sample/question_bank.json")
-            if question_bank_path.exists():
-                data = json.loads(question_bank_path.read_text(encoding="utf-8"))
-                for item in data:
-                    session.add(
-                        Question(
-                            question_text=item["question_text"],
-                            question_type=item["question_type"],
-                            marks=item["marks"],
-                            unit=item.get("unit", ""),
-                            subject=item.get("subject", ""),
-                            topic=item.get("topic", ""),
-                            difficulty=item.get("difficulty", "MEDIUM"),
-                            bloom_level=item.get("bloom_level", "UNDERSTAND"),
-                            source=item.get("source", "seed"),
-                            options=item.get("options"),
-                            correct_answer=item.get("correct_answer"),
-                            explanation=item.get("explanation"),
-                            validation_status=item.get("validation_status", "valid"),
-                            metadata_json=item.get("metadata", {}),
-                        )
+            candidate_paths = [
+                Path(__file__).resolve().parents[3] / "data" / "sample" / "question_bank.json",
+                Path.cwd() / "data" / "sample" / "question_bank.json",
+                Path(__file__).resolve().parents[2] / "data" / "sample" / "question_bank.json",
+            ]
+            raw_data = None
+            for p in candidate_paths:
+                if p.is_file():
+                    try:
+                        raw_data = json.loads(p.read_text(encoding="utf-8"))
+                        if raw_data:
+                            break
+                    except Exception:
+                        pass
+
+            if raw_data:
+                to_insert = [
+                    Question(
+                        question_text=item["question_text"],
+                        question_type=item["question_type"],
+                        marks=item["marks"],
+                        unit=item.get("unit", ""),
+                        subject=item.get("subject", ""),
+                        topic=item.get("topic", ""),
+                        difficulty=item.get("difficulty", "MEDIUM"),
+                        bloom_level=item.get("bloom_level", "UNDERSTAND"),
+                        source=item.get("source", "seed"),
+                        options=item.get("options"),
+                        correct_answer=item.get("correct_answer"),
+                        explanation=item.get("explanation"),
+                        validation_status=item.get("validation_status", "valid"),
+                        metadata_json=item.get("metadata", {}),
                     )
-                session.commit()
-                return len(data)
+                    for item in raw_data
+                ]
+            else:
+                to_insert = [
+                    Question(
+                        question_text=item["question_text"],
+                        question_type=item["question_type"],
+                        marks=item["marks"],
+                        unit=item.get("unit", ""),
+                        subject=item.get("subject", ""),
+                        topic=item.get("topic", ""),
+                        difficulty=item.get("difficulty", "MEDIUM"),
+                        bloom_level=item.get("bloom_level", "UNDERSTAND"),
+                        source=item.get("source", "seed"),
+                        options=item.get("options"),
+                        correct_answer=item.get("correct_answer"),
+                        explanation=item.get("explanation"),
+                        validation_status=item.get("validation_status", "valid"),
+                        metadata_json=item.get("metadata_json", {}),
+                    )
+                    for item in DEFAULT_SEED_QUESTIONS
+                ]
+
+            for q in to_insert:
+                session.add(q)
+            session.commit()
+            return len(to_insert)
     return 0
 
 
@@ -95,3 +172,4 @@ def init_db(target_engine=None) -> None:
     Base.metadata.create_all(bind=eng)
     _migrate_and_tag_seeds(eng)
     seed_bank_if_empty(eng)
+

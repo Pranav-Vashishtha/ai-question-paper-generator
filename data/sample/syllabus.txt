@@ -1,0 +1,21 @@
+Computer Science 101
+
+Unit 1: Introduction to Operating Systems
+- Process Management
+- Scheduling Algorithms
+- Memory Management
+
+Unit 2: Database Management Systems
+- ER Modelling
+- Normalization
+- SQL Queries
+
+Unit 3: Computer Networks
+- OSI Model
+- Routing Protocols
+- Network Security
+
+Learning Objectives:
+- Explain the core functions of an operating system.
+- Design and normalize relational schemas.
+- Compare networking models and protocols.

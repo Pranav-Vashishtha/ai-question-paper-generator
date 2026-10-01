@@ -1,0 +1,36 @@
+[
+  {
+    "id": "seed-1",
+    "question_text": "Explain the role of a process scheduler in an operating system.",
+    "question_type": "SHORT_ANSWER",
+    "marks": 5,
+    "unit": "Unit 1",
+    "subject": "Operating Systems",
+    "topic": "Scheduling Algorithms",
+    "difficulty": "MEDIUM",
+    "bloom_level": "UNDERSTAND",
+    "source": "seed",
+    "options": null,
+    "correct_answer": null,
+    "explanation": "Answer should describe process ordering and CPU allocation.",
+    "validation_status": "valid",
+    "metadata": {"source": "seed"}
+  },
+  {
+    "id": "seed-2",
+    "question_text": "What is the purpose of normalization in a database design?",
+    "question_type": "SHORT_ANSWER",
+    "marks": 5,
+    "unit": "Unit 2",
+    "subject": "Database Management Systems",
+    "topic": "Normalization",
+    "difficulty": "MEDIUM",
+    "bloom_level": "UNDERSTAND",
+    "source": "seed",
+    "options": null,
+    "correct_answer": null,
+    "explanation": "Answer should mention reducing redundancy and anomalies.",
+    "validation_status": "valid",
+    "metadata": {"source": "seed"}
+  }
+]

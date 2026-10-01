@@ -1,0 +1,70 @@
+{
+  "paper_id": "paper-001",
+  "subject": "Computer Science",
+  "title": "Computer Science Question Paper",
+  "total_marks": 30,
+  "question_count": 3,
+  "sections": [
+    {
+      "title": "Section A",
+      "questions": [
+        {
+          "id": "q1",
+          "question_text": "Explain the concept of topic in a concise and academically appropriate manner.",
+          "question_type": "SHORT_ANSWER",
+          "marks": 10,
+          "unit": "Unit 1",
+          "topic": "General concept",
+          "difficulty": "MEDIUM",
+          "bloom_level": "UNDERSTAND",
+          "source": "hybrid",
+          "options": null,
+          "correct_answer": null,
+          "explanation": "Local deterministic fallback explanation.",
+          "validation_status": "valid",
+          "metadata": {}
+        },
+        {
+          "id": "q2",
+          "question_text": "Explain the concept of topic in a concise and academically appropriate manner.",
+          "question_type": "SHORT_ANSWER",
+          "marks": 10,
+          "unit": "Unit 1",
+          "topic": "General concept",
+          "difficulty": "MEDIUM",
+          "bloom_level": "UNDERSTAND",
+          "source": "hybrid",
+          "options": null,
+          "correct_answer": null,
+          "explanation": "Local deterministic fallback explanation.",
+          "validation_status": "valid",
+          "metadata": {}
+        },
+        {
+          "id": "q3",
+          "question_text": "Explain the concept of topic in a concise and academically appropriate manner.",
+          "question_type": "SHORT_ANSWER",
+          "marks": 10,
+          "unit": "Unit 1",
+          "topic": "General concept",
+          "difficulty": "MEDIUM",
+          "bloom_level": "UNDERSTAND",
+          "source": "hybrid",
+          "options": null,
+          "correct_answer": null,
+          "explanation": "Local deterministic fallback explanation.",
+          "validation_status": "valid",
+          "metadata": {}
+        }
+      ]
+    }
+  ],
+  "validation": {
+    "status": "valid",
+    "checks": [
+      "marks",
+      "question_count",
+      "question_types"
+    ]
+  }
+}

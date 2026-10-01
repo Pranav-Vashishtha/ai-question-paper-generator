@@ -16,16 +16,21 @@ node_modules/
 
 data/raw/
 
-data/sample/
+data/sample/*
+!data/sample/question_bank.json
+!data/sample/syllabus.txt
+!data/sample/syllabus_ds.txt
+!data/sample/sample-paper.json
 
 data/sessions/
 data/test_sessions/
 data/uploads/
 question_paper.db
 question_paper.db.bak
+.venv_test/
+
+
 .env
 .venv/
 __pycache__/
 .pytest_cache/
-
-.venv_test/

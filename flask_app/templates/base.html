@@ -18,9 +18,9 @@
     <div class="steps">
       {% set _steps = [
         (1, "Syllabus Upload",          "/upload",    false,                        workflow.has_syllabus),
-        (2, "Configure &amp; Blueprint","/blueprint", not workflow.has_syllabus,    workflow.has_blueprint),
+        (2, "Configure & Blueprint",    "/blueprint", not workflow.has_syllabus,    workflow.has_blueprint),
         (3, "Question Bank",            "/questions", false,                        false),
-        (4, "Generate &amp; Review",    "/review",    not workflow.has_blueprint,   workflow.has_paper),
+        (4, "Generate & Review",        "/review",    not workflow.has_blueprint,   workflow.has_paper),
         (5, "Export",                   "/export",    not workflow.has_paper,        false),
         (6, "Saved Papers",             "/saved-papers", false,                     false),
       ] %}

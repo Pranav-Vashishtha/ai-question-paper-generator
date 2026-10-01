@@ -21,9 +21,20 @@ def create_app(config_class: type = FlaskConfig) -> Flask:
     app.logger.setLevel(logging.INFO)
 
     # DB (shared SQLite/PostgreSQL with FastAPI)
-    from backend.app.db.session import init_db
+    from backend.app.db.session import init_db, set_engine, engine as default_engine
     with app.app_context():
-        init_db()
+        target_engine = app.config.get("SQLALCHEMY_ENGINE")
+        if not target_engine and app.config.get("DATABASE_URL") and str(app.config.get("DATABASE_URL")) != str(default_engine.url):
+            from sqlalchemy import create_engine
+            db_url = app.config["DATABASE_URL"]
+            target_engine = create_engine(
+                db_url,
+                connect_args={"check_same_thread": False} if db_url.startswith("sqlite") else {},
+                pool_pre_ping=True,
+                future=True,
+            )
+            set_engine(target_engine)
+        init_db(target_engine)
 
     # Auto-create data directories on startup (sessions, uploads)
     from pathlib import Path

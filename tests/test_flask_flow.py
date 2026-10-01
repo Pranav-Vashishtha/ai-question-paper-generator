@@ -1813,6 +1813,48 @@ def test_data_folders_auto_created_on_startup(app):
     assert Path(app.config["UPLOAD_TEMP_DIR"]).exists()
 
 
+def test_fresh_db_seeded_through_create_app(tmp_path):
+    """create_app() must automatically initialize and seed questions on a fresh database."""
+    from flask_app import create_app
+    from flask_app.config import TestingConfig
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from backend.app.db.models import Question
+
+    db_path = tmp_path / "fresh_app.db"
+    fresh_db_url = f"sqlite:///{db_path}"
+
+    class FreshConfig(TestingConfig):
+        DATABASE_URL = fresh_db_url
+        SESSION_FILE_DIR = tmp_path / "sessions"
+        UPLOAD_TEMP_DIR = tmp_path / "uploads"
+
+    test_app = create_app(FreshConfig)
+
+    # Inspect the newly seeded database
+    eng = create_engine(fresh_db_url)
+    maker = sessionmaker(bind=eng)
+    with maker() as session:
+        count = session.query(Question).count()
+        assert count >= 2
+        subjects = {q.subject for q in session.query(Question).all()}
+        assert "Operating Systems" in subjects
+
+
+def test_sidebar_labels_not_double_escaped(client):
+    """Sidebar labels in base.html must not contain double-escaped '&amp;'."""
+    r = client.get("/")
+    assert r.status_code == 200
+    html = r.text
+    # Should render clean 'Configure &amp; Blueprint' in HTML markup (so browser displays 'Configure & Blueprint')
+    assert "Configure &amp; Blueprint" in html
+    assert "Generate &amp; Review" in html
+    # Must NOT have double-escaped &amp;amp;
+    assert "Configure &amp;amp; Blueprint" not in html
+    assert "Generate &amp;amp; Review" not in html
+
+
+
 
 
 

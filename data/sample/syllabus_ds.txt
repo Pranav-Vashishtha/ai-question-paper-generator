@@ -1,0 +1,27 @@
+Data Structures and Algorithms
+
+Unit 1: Linear Data Structures
+- Arrays and Dynamic Arrays
+- Singly and Doubly Linked Lists
+- Stacks and Queues
+
+Unit 2: Trees and Hierarchical Structures
+- Binary Search Trees
+- AVL and Balanced Trees
+- Heap and Priority Queue
+
+Unit 3: Graphs and Advanced Structures
+- Graph Representations and Traversals
+- Shortest Path Algorithms
+- Minimum Spanning Trees
+
+Unit 4: Sorting, Searching, and Hashing
+- Divide and Conquer Sorting
+- Binary Search and Applications
+- Hash Tables and Collision Resolution
+
+Learning Objectives:
+- Implement and analyze fundamental linear data structures.
+- Construct and rebalance search trees and priority heaps.
+- Apply graph algorithms to solve connectivity and path problems.
+- Evaluate algorithmic complexity for searching and sorting techniques.
