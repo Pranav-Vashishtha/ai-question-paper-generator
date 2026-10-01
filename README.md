@@ -96,15 +96,18 @@ Create a `.env` file in the project root (see `.env.example`):
 ```ini
 # LLM Provider Configuration (e.g. Groq)
 LLM_PROVIDER=groq
-GROQ_API_KEY=your_groq_api_key_here
-GROQ_MODEL=openai/gpt-oss-120b
+LLM_API_KEY=your_groq_api_key_here
+LLM_MODEL=openai/gpt-oss-120b
 LLM_BASE_URL=https://api.groq.com/openai/v1
 
 # Database Configuration
-DATABASE_URL=sqlite:///./question_paper.db
+DATABASE_URL=sqlite:///./data/app.db
 
 # Flask Application Secret Key (Required: 64-char hex string)
 FLASK_SECRET_KEY=generate_with_python_secrets_token_hex_32
+
+# HTTPS Cookie Security (false for local dev, true in production)
+SESSION_COOKIE_SECURE=false
 ```
 
 To generate a secure `FLASK_SECRET_KEY`:
@@ -207,7 +210,8 @@ The application is structured for straightforward deployment as a **Web Service*
 | `SESSION_COOKIE_SECURE` | Recommended | Flags cookies with `Secure` flag over Render's HTTPS | `true` |
 | `LLM_PROVIDER` | No | Remote LLM provider (`groq`, `gemini`, or `local`) | `groq` |
 | `LLM_API_KEY` | If remote | API Key for LLM service | `gsk_...` |
-| `LLM_MODEL` | If remote | Model ID for question generation | `llama-3.3-70b-versatile` |
+| `LLM_MODEL` | If remote | Model ID for question generation | `openai/gpt-oss-120b` |
+| `LLM_BASE_URL` | If remote | Base URL for OpenAI-compatible endpoint | `https://api.groq.com/openai/v1` |
 
 ### Database & Migration Behavior
 - **Automatic Migration & Dialect Conversion**: If using Render Managed PostgreSQL (`DATABASE_URL`), any connection string beginning with `postgres://` is automatically normalized to `postgresql://`.
