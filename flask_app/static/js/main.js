@@ -293,7 +293,8 @@ async function generatePaper() {
         var data = await resp.json();
         if (resp.ok) {
             if (data.fallback_used && status) {
-                status.innerHTML = '<div class="alert alert-warning">⚠ Local fallback was used — LLM provider unavailable. Check server logs.</div>';
+                var warnMsg = data._warning || data.warning || data.message || 'Local fallback was used — LLM provider unavailable. Check server logs.';
+                status.innerHTML = '<div class="alert alert-warning">⚠️ ' + (warnMsg.replace(/^⚠️\s*/, '')) + '</div>';
                 // Small delay so user can read the warning before reload
                 setTimeout(function() { window.location.reload(); }, 1800);
             } else {

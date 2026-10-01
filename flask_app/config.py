@@ -47,6 +47,9 @@ class FlaskConfig:
     LLM_API_KEY: str = os.getenv("LLM_API_KEY", os.getenv("GROQ_API_KEY", ""))
     LLM_MODEL: str = os.getenv("LLM_MODEL", os.getenv("GROQ_MODEL", "local-fallback"))
     LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", os.getenv("GROQ_BASE_URL", ""))
+    LLM_MAX_RETRIES: int = int(os.getenv("LLM_MAX_RETRIES", "1"))
+    LLM_TIMEOUT: float = float(os.getenv("LLM_TIMEOUT", "20.0"))
+    LLM_MIN_INTERVAL: float = float(os.getenv("LLM_MIN_INTERVAL", "0.5"))
     _raw_db = os.getenv("DATABASE_URL", "sqlite:///./question_paper.db").strip()
     DATABASE_URL: str = ("postgresql://" + _raw_db[len("postgres://"):]) if _raw_db.startswith("postgres://") else _raw_db
 

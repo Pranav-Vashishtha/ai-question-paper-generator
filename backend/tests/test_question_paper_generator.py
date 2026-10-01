@@ -1088,4 +1088,183 @@ def test_evaluate_generated_paper_detects_non_compliance() -> None:
     assert metrics["blueprint_compliance"] is False
 
 
+def test_llm_rate_limiting_429_single_retry_then_breaker() -> None:
+    """HTTP 429 triggers max 1 retry by default, backoff, then trips the circuit breaker."""
+    from unittest.mock import MagicMock, patch
+    from backend.ai.llm_client import OpenAICompatibleLLMClient
+
+    client = OpenAICompatibleLLMClient("groq", "test-key", "test-model", max_retries=1)
+
+    mock_resp_429 = MagicMock()
+    mock_resp_429.status_code = 429
+    mock_resp_429.headers = {}
+
+    with patch("backend.ai.llm_client.requests.post", return_value=mock_resp_429) as mock_post:
+        with patch("backend.ai.llm_client.time.sleep") as mock_sleep:
+            res = client.generate_text("Generate a question on CPU scheduling.")
+
+    # 1 initial + 1 retry = 2 total requests
+    assert mock_post.call_count == 2
+    # Default backoff on attempt 0 is 2.0s
+    mock_sleep.assert_any_call(2.0)
+    assert client.rate_limited is True
+    assert client.circuit_breaker_tripped is True
+    assert client.used_fallback is True
+    assert "Explain the concept of" in res
+
+
+def test_llm_rate_limiting_honors_retry_after_header() -> None:
+    """HTTP 429 honors the Retry-After header for backoff duration."""
+    from unittest.mock import MagicMock, patch
+    from backend.ai.llm_client import OpenAICompatibleLLMClient
+
+    client = OpenAICompatibleLLMClient("groq", "test-key", "test-model", max_retries=1)
+
+    mock_resp_429 = MagicMock()
+    mock_resp_429.status_code = 429
+    mock_resp_429.headers = {"Retry-After": "7.5"}
+
+    mock_resp_200 = MagicMock()
+    mock_resp_200.status_code = 200
+    mock_resp_200.raise_for_status.return_value = None
+    mock_resp_200.json.return_value = {
+        "choices": [{"message": {"content": "What is the primary role of a short-term scheduler?"}}]
+    }
+
+    with patch("backend.ai.llm_client.requests.post", side_effect=[mock_resp_429, mock_resp_200]) as mock_post:
+        with patch("backend.ai.llm_client.time.sleep") as mock_sleep:
+            res = client.generate_text("Generate a question on CPU scheduling.")
+
+    assert mock_post.call_count == 2
+    # Verify sleep honored Retry-After 7.5s
+    mock_sleep.assert_any_call(7.5)
+    assert client.circuit_breaker_tripped is False
+    assert res == "What is the primary role of a short-term scheduler?"
+
+
+def test_llm_never_retries_401_or_404() -> None:
+    """HTTP 401 and 404 client errors must never be retried and trip breaker immediately."""
+    from unittest.mock import MagicMock, patch
+    from backend.ai.llm_client import OpenAICompatibleLLMClient
+
+    for status in (401, 404):
+        client = OpenAICompatibleLLMClient("groq", "test-key", "test-model", max_retries=1)
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = status
+
+        with patch("backend.ai.llm_client.requests.post", return_value=mock_resp) as mock_post:
+            with patch("backend.ai.llm_client.time.sleep") as mock_sleep:
+                res = client.generate_text("Generate question")
+
+        # Must not retry: exactly 1 call
+        assert mock_post.call_count == 1
+        assert mock_sleep.call_count == 0
+        assert client.circuit_breaker_tripped is True
+        assert client.used_fallback is True
+        assert len(res) > 0
+
+
+def test_circuit_breaker_skips_llm_for_remaining_slots() -> None:
+    """After 429 rate limit trips circuit breaker, remaining slots in the run skip LLM calls."""
+    from unittest.mock import MagicMock, patch
+    from backend.ai.hybrid_engine import generate_question_batch
+    from backend.ai.llm_client import OpenAICompatibleLLMClient
+    from backend.app.schemas import QuestionGenerationRequest
+
+    client = OpenAICompatibleLLMClient("groq", "test-key", "test-model", max_retries=1, min_interval=0.0)
+
+    mock_resp_429 = MagicMock()
+    mock_resp_429.status_code = 429
+    mock_resp_429.headers = {}
+
+    req = QuestionGenerationRequest(
+        subject="Operating Systems",
+        syllabus={
+            "subject": "Operating Systems",
+            "units": [
+                {"name": "Unit 1", "topics": ["Scheduling", "Processes", "Threads"]},
+            ],
+        },
+        blueprint={
+            "subject": "Operating Systems",
+            "total_marks": 15,
+            "sections": [{
+                "name": "Section A",
+                "question_type": "SHORT_ANSWER",
+                "marks_per_question": 5,
+                "required_question_count": 3,
+                "difficulty": "MEDIUM",
+                "bloom_level": "UNDERSTAND",
+            }],
+        },
+        question_count=3,
+        existing_questions=[],
+    )
+
+    with patch("backend.ai.hybrid_engine.get_llm_client", return_value=client):
+        with patch("backend.ai.llm_client.requests.post", return_value=mock_resp_429) as mock_post:
+            with patch("backend.ai.llm_client.time.sleep"):
+                questions = generate_question_batch(req)
+
+    assert len(questions) == 3
+    # Slot 1 made 2 calls (initial + 1 retry) and failed.
+    # Slots 2 and 3 must make 0 calls to LLM because circuit breaker is active!
+    assert mock_post.call_count == 2
+    assert all(q.metadata.get("used_local_fallback") for q in questions)
+    assert all(q.metadata.get("rate_limited") for q in questions)
+
+
+def test_duplicate_avoidance_skipped_when_llm_failed() -> None:
+    """When LLM already failed, duplicate avoidance retry is not invoked on the dead LLM."""
+    from unittest.mock import patch
+    from backend.ai.hybrid_engine import generate_question_batch
+    from backend.ai.llm_client import LocalFallbackLLMClient
+    from backend.app.schemas import QuestionGenerationRequest
+
+    req = QuestionGenerationRequest(
+        subject="Operating Systems",
+        syllabus={
+            "subject": "Operating Systems",
+            "units": [
+                {"name": "Unit 1", "topics": ["Process Scheduling"]},
+            ],
+        },
+        blueprint={
+            "subject": "Operating Systems",
+            "total_marks": 10,
+            "sections": [{
+                "name": "Section A",
+                "question_type": "SHORT_ANSWER",
+                "marks_per_question": 5,
+                "required_question_count": 2,
+                "difficulty": "MEDIUM",
+                "bloom_level": "UNDERSTAND",
+            }],
+        },
+        question_count=2,
+        existing_questions=[],
+    )
+
+    client = LocalFallbackLLMClient()
+    calls = []
+    orig_generate_text = client.generate_text
+
+    def tracking_generate_text(prompt, **kwargs):
+        calls.append(prompt)
+        return orig_generate_text(prompt, **kwargs)
+
+    client.generate_text = tracking_generate_text
+
+    with patch("backend.ai.hybrid_engine.get_llm_client", return_value=client):
+        questions = generate_question_batch(req)
+
+    assert len(questions) == 2
+    # Avoidance prompt must NOT be in calls because LLM already failed (used_fallback=True)
+    assert not any("Important: Do not duplicate" in p for p in calls)
+    # The two fallback questions must still be differentiated using templates
+    assert questions[0].question_text != questions[1].question_text
+
+
+
 

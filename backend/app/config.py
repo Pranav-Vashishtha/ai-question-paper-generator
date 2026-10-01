@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     LLM_API_KEY: str = Field(default="", validation_alias=AliasChoices("LLM_API_KEY", "GROQ_API_KEY"))
     LLM_MODEL: str = Field(default="local-fallback", validation_alias=AliasChoices("LLM_MODEL", "GROQ_MODEL"))
     LLM_BASE_URL: str = Field(default="", validation_alias=AliasChoices("LLM_BASE_URL", "GROQ_BASE_URL"))
+    LLM_MAX_RETRIES: int = Field(default=1, validation_alias=AliasChoices("LLM_MAX_RETRIES"))
+    LLM_TIMEOUT: float = Field(default=20.0, validation_alias=AliasChoices("LLM_TIMEOUT"))
+    LLM_MIN_INTERVAL: float = Field(default=0.5, validation_alias=AliasChoices("LLM_MIN_INTERVAL"))
     DATABASE_URL: str = "sqlite:///./question_paper.db"
     API_BASE_URL: str = "http://localhost:8000"
     PROJECT_ROOT: str = str(Path(__file__).resolve().parents[2])

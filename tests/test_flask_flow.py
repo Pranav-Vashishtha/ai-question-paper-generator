@@ -13,7 +13,8 @@ from flask_app.config import TestingConfig
 
 
 @pytest.fixture
-def app():
+def app(monkeypatch):
+    monkeypatch.setattr("backend.app.config.settings.LLM_PROVIDER", "local")
     app = create_app(TestingConfig)
 
     class AutoCsrfClient(FlaskClient):
@@ -289,7 +290,9 @@ def test_full_flow_second_syllabus(client):
 
 # ── 6. LLM Failure & Fallback Handling (Timeout, 401, Malformed) ─────────────
 
-def _setup_blueprint_session(client):
+def _setup_blueprint_session(client, monkeypatch=None):
+    if monkeypatch:
+        monkeypatch.setattr("backend.app.config.settings.LLM_PROVIDER", "groq")
     with open("data/sample/syllabus.txt", "rb") as f:
         client.post("/upload", data={"file": (f, "syllabus.txt"), "subject": "Operating Systems"}, follow_redirects=True)
     bp = {
@@ -309,8 +312,8 @@ def _setup_blueprint_session(client):
     client.post("/blueprint/validate", json={"blueprint": bp})
 
 
-def test_llm_failure_timeout_fallback(client, caplog):
-    _setup_blueprint_session(client)
+def test_llm_failure_timeout_fallback(client, caplog, monkeypatch):
+    _setup_blueprint_session(client, monkeypatch)
 
     with caplog.at_level(logging.WARNING):
         with mock.patch("time.sleep"):
@@ -333,8 +336,8 @@ def test_llm_failure_timeout_fallback(client, caplog):
     assert "local fallback generation" in r_rev.text
 
 
-def test_llm_failure_401_unauthorized(client, caplog):
-    _setup_blueprint_session(client)
+def test_llm_failure_401_unauthorized(client, caplog, monkeypatch):
+    _setup_blueprint_session(client, monkeypatch)
 
     response_401 = mock.MagicMock()
     response_401.status_code = 401
@@ -355,8 +358,8 @@ def test_llm_failure_401_unauthorized(client, caplog):
     assert "local fallback" in r_rev.text
 
 
-def test_llm_failure_malformed_response(client, caplog):
-    _setup_blueprint_session(client)
+def test_llm_failure_malformed_response(client, caplog, monkeypatch):
+    _setup_blueprint_session(client, monkeypatch)
 
     response_malformed = mock.MagicMock()
     response_malformed.status_code = 200
@@ -373,9 +376,9 @@ def test_llm_failure_malformed_response(client, caplog):
     assert data.get("fallback_used") is True
 
 
-def test_caplog_server_side_error_logging_on_llm_failure(client, caplog):
+def test_caplog_server_side_error_logging_on_llm_failure(client, caplog, monkeypatch):
     """Explicitly verify caplog records capture both backend and Flask route error logs on LLM failure."""
-    _setup_blueprint_session(client)
+    _setup_blueprint_session(client, monkeypatch)
 
     with caplog.at_level(logging.WARNING):
         with mock.patch("time.sleep"):
@@ -1852,6 +1855,83 @@ def test_sidebar_labels_not_double_escaped(client):
     # Must NOT have double-escaped &amp;amp;
     assert "Configure &amp;amp; Blueprint" not in html
     assert "Generate &amp;amp; Review" not in html
+
+
+def test_flask_generate_rate_limited_returns_clear_message_and_banner(client, monkeypatch):
+    """When the LLM provider returns 429, Flask generation completes with fallback questions,
+    sets fallback_used=True, rate_limited=True, and presents a clear user message and review banner."""
+    import time
+    import requests
+
+    # Upload syllabus
+    with open("data/sample/syllabus.txt", "rb") as f:
+        r_up = client.post(
+            "/upload",
+            data={"file": (f, "syllabus.txt"), "subject": "Operating Systems"},
+            follow_redirects=True,
+        )
+    assert r_up.status_code == 200
+
+    # Configure blueprint
+    blueprint_payload = {
+        "institution": "Sample University",
+        "exam_name": "Mid-Semester Examination",
+        "academic_session": "2025-26",
+        "subject": "Operating Systems",
+        "course_code": "CS201",
+        "semester": "4th Semester",
+        "exam_date": "2025-10-15",
+        "duration": "2 Hours",
+        "total_marks": 10,
+        "instructions": ["Answer all questions"],
+        "number_of_sections": 1,
+        "number_of_questions": 2,
+        "sections": [
+            {
+                "name": "Section A",
+                "question_type": "SHORT_ANSWER",
+                "required_question_count": 2,
+                "marks_per_question": 5,
+                "difficulty": "MEDIUM",
+                "bloom_level": "UNDERSTAND",
+                "internal_choice": False,
+                "choice_pair_count": 0,
+            },
+        ],
+    }
+    r_val = client.post("/blueprint/validate", json={"blueprint": blueprint_payload})
+    assert r_val.status_code == 200
+
+    # Mock provider to Groq returning 429
+    monkeypatch.setattr("backend.app.config.settings.LLM_PROVIDER", "groq")
+    monkeypatch.setattr("backend.app.config.settings.LLM_API_KEY", "dummy-key")
+    monkeypatch.setattr("backend.app.config.settings.LLM_MODEL", "llama-3.1-8b-instant")
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+
+    class Mock429Response:
+        status_code = 429
+        headers = {"Retry-After": "2"}
+        text = "Rate limit reached"
+        def json(self):
+            return {"error": {"message": "Rate limit reached"}}
+
+    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: Mock429Response())
+
+    # Call /generate
+    r_gen = client.post("/generate", json={})
+    assert r_gen.status_code == 200
+    data = r_gen.get_json()
+    assert data["status"] == "ok"
+    assert data["fallback_used"] is True
+    assert data["rate_limited"] is True
+    expected_msg = "The AI provider is rate limited. Some questions used the backup generator. Try again in a minute."
+    assert expected_msg in (data.get("_warning") or data.get("warning") or data.get("message") or "")
+
+    # GET /review must render the warning banner
+    r_rev = client.get("/review")
+    assert r_rev.status_code == 200
+    assert expected_msg in r_rev.text
+
 
 
 

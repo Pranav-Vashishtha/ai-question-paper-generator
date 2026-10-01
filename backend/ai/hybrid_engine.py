@@ -325,6 +325,8 @@ def generate_question_batch(request: QuestionGenerationRequest | dict[str, Any])
 
     llm_client: Any = None
     results: list[QuestionModel] = []
+    circuit_breaker_tripped = False
+    rate_limited = False
 
     for index, slot in enumerate(slots):
         slot_topic = str(slot.get("topic", "")).strip()
@@ -406,6 +408,19 @@ def generate_question_batch(request: QuestionGenerationRequest | dict[str, Any])
         if llm_client is None:
             llm_client = get_llm_client()
 
+        # Circuit breaker check: skip LLM for remaining slots in this run if breaker is active
+        breaker_active = circuit_breaker_tripped or getattr(llm_client, "circuit_breaker_tripped", False)
+        if breaker_active:
+            question = _build_question_from_slot(slot, request.syllabus, index, existing_texts=accepted_texts)
+            used_local_fallback = True
+            question.metadata["used_local_fallback"] = True
+            if rate_limited or getattr(llm_client, "rate_limited", False):
+                question.metadata["rate_limited"] = True
+            question.validation_status = "valid"
+            accepted_texts.append(question.question_text.strip())
+            results.append(question)
+            continue
+
         question = _build_question_from_slot(slot, request.syllabus, index, existing_texts=accepted_texts)
         is_mcq = (question.question_type.upper() == "MCQ")
         bloom_verbs = BLOOM_KEYWORDS.get(question.bloom_level, [])
@@ -437,38 +452,64 @@ def generate_question_batch(request: QuestionGenerationRequest | dict[str, Any])
                 "}"
             )
             llm_response = llm_client.generate_text(mcq_prompt)
+            if getattr(llm_client, "circuit_breaker_tripped", False):
+                circuit_breaker_tripped = True
+            if getattr(llm_client, "rate_limited", False):
+                rate_limited = True
+
             parsed_mcq = _parse_mcq_response(llm_response, question.topic, question.unit)
-            if parsed_mcq is None and llm_response:
+            if parsed_mcq is None and llm_response and not circuit_breaker_tripped and not getattr(llm_client, "used_fallback", False):
                 retry_prompt = (
                     f"{mcq_prompt}\n"
                     "Important: Respond strictly with valid JSON containing keys 'question', 'options' (4 choices A-D), and 'correct_answer'."
                 )
                 retry_resp = llm_client.generate_text(retry_prompt)
+                if getattr(llm_client, "circuit_breaker_tripped", False):
+                    circuit_breaker_tripped = True
+                if getattr(llm_client, "rate_limited", False):
+                    rate_limited = True
                 parsed_mcq = _parse_mcq_response(retry_resp, question.topic, question.unit)
 
             if parsed_mcq:
                 parsed_mcq["question"] = strip_marks_from_text(parsed_mcq["question"])
                 # Duplicate screening for MCQ question stem
                 is_dup, dup_score = is_duplicate(parsed_mcq["question"], accepted_texts)
-                attempts = 0
-                while is_dup and attempts < 2:
-                    avoid_prompt = (
-                        f"{mcq_prompt}\n"
-                        f"Important: Do not duplicate or closely paraphrase: '{parsed_mcq['question']}'. "
-                        f"Generate a distinct MCQ on a different aspect of {question.topic}."
-                    )
-                    retry_resp = llm_client.generate_text(avoid_prompt)
-                    new_mcq = _parse_mcq_response(retry_resp, question.topic, question.unit)
-                    if new_mcq:
-                        parsed_mcq = new_mcq
-                        parsed_mcq["question"] = strip_marks_from_text(parsed_mcq["question"])
-                    is_dup, _ = is_duplicate(parsed_mcq["question"], accepted_texts)
-                    attempts += 1
-
                 if is_dup:
-                    logger.warning("MCQ question remained duplicate after retries; falling back to deterministic template.")
-                    question = _build_question_from_slot(slot, request.syllabus, index, existing_texts=accepted_texts)
-                    used_local_fallback = True
+                    # Don't run duplicate avoidance retry when LLM already failed / used fallback
+                    if getattr(llm_client, "used_fallback", False) or circuit_breaker_tripped:
+                        logger.info("MCQ question duplicate and LLM failed; skipping avoidance retry and using differentiated template.")
+                        question = _build_question_from_slot(slot, request.syllabus, index, existing_texts=accepted_texts)
+                        used_local_fallback = True
+                    else:
+                        attempts = 0
+                        while is_dup and attempts < 2:
+                            avoid_prompt = (
+                                f"{mcq_prompt}\n"
+                                f"Important: Do not duplicate or closely paraphrase: '{parsed_mcq['question']}'. "
+                                f"Generate a distinct MCQ on a different aspect of {question.topic}."
+                            )
+                            retry_resp = llm_client.generate_text(avoid_prompt)
+                            if getattr(llm_client, "circuit_breaker_tripped", False):
+                                circuit_breaker_tripped = True
+                            if getattr(llm_client, "rate_limited", False):
+                                rate_limited = True
+                            new_mcq = _parse_mcq_response(retry_resp, question.topic, question.unit)
+                            if new_mcq:
+                                parsed_mcq = new_mcq
+                                parsed_mcq["question"] = strip_marks_from_text(parsed_mcq["question"])
+                            is_dup, _ = is_duplicate(parsed_mcq["question"], accepted_texts)
+                            attempts += 1
+
+                        if is_dup:
+                            logger.warning("MCQ question remained duplicate after retries; falling back to deterministic template.")
+                            question = _build_question_from_slot(slot, request.syllabus, index, existing_texts=accepted_texts)
+                            used_local_fallback = True
+                        else:
+                            question.question_text = strip_marks_from_text(parsed_mcq["question"])
+                            question.options = parsed_mcq["options"]
+                            question.correct_answer = parsed_mcq["correct_answer"]
+                            question.explanation = parsed_mcq.get("explanation") or "Generated MCQ."
+                            used_local_fallback = bool(getattr(llm_client, "used_fallback", False))
                 else:
                     question.question_text = strip_marks_from_text(parsed_mcq["question"])
                     question.options = parsed_mcq["options"]
@@ -497,55 +538,98 @@ def generate_question_batch(request: QuestionGenerationRequest | dict[str, Any])
                 "Use at most two clear sentences. Do not include an answer, explanation, heading, or unrelated background."
             )
             llm_response = llm_client.generate_text(generation_prompt)
+            if getattr(llm_client, "circuit_breaker_tripped", False):
+                circuit_breaker_tripped = True
+            if getattr(llm_client, "rate_limited", False):
+                rate_limited = True
+
             candidate_text = strip_marks_from_text(llm_response.strip()) if llm_response and len(llm_response) > 20 else ""
 
             # Step 3: Duplicate screening for LLM-generated questions
             if candidate_text:
                 is_dup, dup_score = is_duplicate(candidate_text, accepted_texts)
-                attempts = 0
-                while is_dup and attempts < 2:
-                    logger.info(
-                        "LLM output for slot %s is duplicate (similarity %.2f); retrying with avoidance prompt",
-                        slot.get("slot_id"),
-                        dup_score,
-                    )
-                    avoid_prompt = (
-                        f"{generation_prompt}\n"
-                        f"Important: Do not duplicate or closely paraphrase this question: '{candidate_text}'. "
-                        f"Generate a distinct question on a different subconcept or practical angle of {slot_topic}."
-                    )
-                    retry_resp = llm_client.generate_text(avoid_prompt)
-                    if retry_resp and len(retry_resp) > 20:
-                        candidate_text = retry_resp.strip()
-                    is_dup, dup_score = is_duplicate(candidate_text, accepted_texts)
-                    attempts += 1
-
-                # Bloom check and alignment retry
-                if not is_dup and candidate_text and bloom_verbs and question.bloom_level != "MIXED":
-                    detected_bloom = classify_bloom(candidate_text)
-                    if detected_bloom != question.bloom_level:
-                        bloom_retry_prompt = (
-                            f"{generation_prompt}\n"
-                            f"Important: Frame this question specifically at the {question.bloom_level} Bloom level "
-                            f"using appropriate action verbs (such as {', '.join(bloom_verbs[:3])})."
-                        )
-                        bloom_retry_resp = llm_client.generate_text(bloom_retry_prompt)
-                        if bloom_retry_resp and len(bloom_retry_resp) > 20:
-                            retry_candidate = bloom_retry_resp.strip()
-                            if not is_duplicate(retry_candidate, accepted_texts)[0]:
-                                candidate_text = retry_candidate
-
                 if is_dup:
-                    logger.warning("LLM question remained duplicate after retries; falling back to differentiated template.")
-                    question = _build_question_from_slot(slot, request.syllabus, index, existing_texts=accepted_texts)
-                    used_local_fallback = True
+                    # Don't run duplicate avoidance retry when LLM already failed / used fallback
+                    if getattr(llm_client, "used_fallback", False) or circuit_breaker_tripped:
+                        logger.info("LLM already failed/fallback used and candidate is duplicate; skipping avoidance retry and using differentiated template.")
+                        question = _build_question_from_slot(slot, request.syllabus, index, existing_texts=accepted_texts)
+                        used_local_fallback = True
+                    else:
+                        attempts = 0
+                        while is_dup and attempts < 2:
+                            logger.info(
+                                "LLM output for slot %s is duplicate (similarity %.2f); retrying with avoidance prompt",
+                                slot.get("slot_id"),
+                                dup_score,
+                            )
+                            avoid_prompt = (
+                                f"{generation_prompt}\n"
+                                f"Important: Do not duplicate or closely paraphrase this question: '{candidate_text}'. "
+                                f"Generate a distinct question on a different subconcept or practical angle of {slot_topic}."
+                            )
+                            retry_resp = llm_client.generate_text(avoid_prompt)
+                            if getattr(llm_client, "circuit_breaker_tripped", False):
+                                circuit_breaker_tripped = True
+                            if getattr(llm_client, "rate_limited", False):
+                                rate_limited = True
+                            if retry_resp and len(retry_resp) > 20:
+                                candidate_text = retry_resp.strip()
+                            is_dup, dup_score = is_duplicate(candidate_text, accepted_texts)
+                            attempts += 1
+
+                        # Bloom check and alignment retry
+                        if not is_dup and candidate_text and bloom_verbs and question.bloom_level != "MIXED" and not circuit_breaker_tripped:
+                            detected_bloom = classify_bloom(candidate_text)
+                            if detected_bloom != question.bloom_level:
+                                bloom_retry_prompt = (
+                                    f"{generation_prompt}\n"
+                                    f"Important: Frame this question specifically at the {question.bloom_level} Bloom level "
+                                    f"using appropriate action verbs (such as {', '.join(bloom_verbs[:3])})."
+                                )
+                                bloom_retry_resp = llm_client.generate_text(bloom_retry_prompt)
+                                if getattr(llm_client, "circuit_breaker_tripped", False):
+                                    circuit_breaker_tripped = True
+                                if getattr(llm_client, "rate_limited", False):
+                                    rate_limited = True
+                                if bloom_retry_resp and len(bloom_retry_resp) > 20:
+                                    retry_candidate = bloom_retry_resp.strip()
+                                    if not is_duplicate(retry_candidate, accepted_texts)[0]:
+                                        candidate_text = retry_candidate
+
+                        if is_dup:
+                            logger.warning("LLM question remained duplicate after retries; falling back to differentiated template.")
+                            question = _build_question_from_slot(slot, request.syllabus, index, existing_texts=accepted_texts)
+                            used_local_fallback = True
+                        else:
+                            question.question_text = candidate_text
+                            used_local_fallback = bool(getattr(llm_client, "used_fallback", False))
                 else:
+                    if candidate_text and bloom_verbs and question.bloom_level != "MIXED" and not getattr(llm_client, "used_fallback", False) and not circuit_breaker_tripped:
+                        detected_bloom = classify_bloom(candidate_text)
+                        if detected_bloom != question.bloom_level:
+                            bloom_retry_prompt = (
+                                f"{generation_prompt}\n"
+                                f"Important: Frame this question specifically at the {question.bloom_level} Bloom level "
+                                f"using appropriate action verbs (such as {', '.join(bloom_verbs[:3])})."
+                            )
+                            bloom_retry_resp = llm_client.generate_text(bloom_retry_prompt)
+                            if getattr(llm_client, "circuit_breaker_tripped", False):
+                                circuit_breaker_tripped = True
+                            if getattr(llm_client, "rate_limited", False):
+                                rate_limited = True
+                            if bloom_retry_resp and len(bloom_retry_resp) > 20:
+                                retry_candidate = bloom_retry_resp.strip()
+                                if not is_duplicate(retry_candidate, accepted_texts)[0]:
+                                    candidate_text = retry_candidate
+
                     question.question_text = candidate_text
                     used_local_fallback = bool(getattr(llm_client, "used_fallback", False))
             else:
                 used_local_fallback = True
 
         question.metadata["used_local_fallback"] = used_local_fallback
+        if rate_limited or getattr(llm_client, "rate_limited", False):
+            question.metadata["rate_limited"] = True
         question.question_text = strip_marks_from_text(question.question_text)
 
         validation_result = validate_question(question, slot=slot)

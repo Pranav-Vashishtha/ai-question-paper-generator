@@ -31,11 +31,14 @@ def review_page():
     effective_syllabus = get_effective_syllabus(syllabus, selected_units)
 
     fallback_used = bool(store.get(sid, "fallback_used", False))
-    if not fallback_used and paper:
+    fallback_message = store.get(sid, "fallback_message") if sid else None
+    if paper:
         for section in paper.get("sections", []):
             for q in section.get("questions", []):
                 if isinstance(q.get("metadata"), dict) and q["metadata"].get("used_local_fallback"):
                     fallback_used = True
+                    if q["metadata"].get("rate_limited"):
+                        fallback_message = "The AI provider is rate limited. Some questions used the backup generator. Try again in a minute."
                     break
 
     return render_template(
@@ -44,6 +47,7 @@ def review_page():
         syllabus=effective_syllabus,
         paper=paper,
         fallback_used=fallback_used,
+        fallback_message=fallback_message,
     )
 
 
@@ -100,8 +104,17 @@ def generate():
         return jsonify({"error": "Generation returned no questions."}), 500
 
     fallback_used = any(q.metadata.get("used_local_fallback") for q in questions)
+    rate_limited = any(q.metadata.get("rate_limited") for q in questions)
+
+    rate_limit_msg = "The AI provider is rate limited. Some questions used the backup generator. Try again in a minute."
+    default_fallback_msg = (
+        "One or more questions used local fallback generation — the LLM provider was unavailable. "
+        "Check server logs for details."
+    )
+    user_msg = rate_limit_msg if rate_limited else default_fallback_msg
+
     if fallback_used:
-        _logger.warning("Session %s: local fallback used — check LLM_PROVIDER config", sid)
+        _logger.warning("Session %s: local fallback used%s — check LLM_PROVIDER config", sid, " (RATE LIMITED)" if rate_limited else "")
 
     # Validate
     try:
@@ -133,6 +146,7 @@ def generate():
         "generated_questions": [q.model_dump() for q in questions],
         "assembled_paper": paper_dict,
         "fallback_used": fallback_used,
+        "fallback_message": user_msg if fallback_used else "",
     })
     store.delete(sid, "export_artifacts_signature")
 
@@ -140,12 +154,11 @@ def generate():
                  sid, paper.displayed_question_count, paper.required_question_count,
                  paper.total_marks, " [FALLBACK]" if fallback_used else "")
 
-    resp = {"status": "ok", "fallback_used": fallback_used}
+    resp = {"status": "ok", "fallback_used": fallback_used, "rate_limited": rate_limited}
     if fallback_used:
-        resp["_warning"] = (
-            "One or more questions used local fallback — LLM provider was unavailable. "
-            "Check server logs for details."
-        )
+        resp["_warning"] = user_msg
+        resp["warning"] = user_msg
+        resp["message"] = user_msg
     return jsonify(resp)
 
 

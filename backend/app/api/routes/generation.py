@@ -15,7 +15,16 @@ def generate_questions(payload: QuestionGenerationRequest) -> dict[str, object]:
         questions = generate_question_batch(payload)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"status": "generated", "questions": [q.model_dump() for q in questions]}
+    fallback_used = any(q.metadata.get("used_local_fallback") for q in questions)
+    rate_limited = any(q.metadata.get("rate_limited") for q in questions)
+    res: dict[str, object] = {
+        "status": "generated",
+        "questions": [q.model_dump() for q in questions],
+        "fallback_used": fallback_used,
+    }
+    if rate_limited:
+        res["message"] = "The AI provider is rate limited. Some questions used the backup generator. Try again in a minute."
+    return res
 
 
 @router.post("/questions/validate")

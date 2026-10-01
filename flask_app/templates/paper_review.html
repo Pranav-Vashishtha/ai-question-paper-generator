@@ -16,7 +16,7 @@
 {% else %}
 
   {% if fallback_used %}
-  <div class="alert alert-warning">⚠ One or more questions used local fallback generation — the LLM provider was unavailable. Check server logs.</div>
+  <div class="alert alert-warning">⚠️ {{ fallback_message or "One or more questions used local fallback generation — the LLM provider was unavailable. Check server logs." }}</div>
   {% endif %}
 
   <!-- ── Generate button ──────────────────────────────────────────────── -->
