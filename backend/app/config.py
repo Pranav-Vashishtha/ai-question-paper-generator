@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -23,5 +23,15 @@ class Settings(BaseSettings):
     API_BASE_URL: str = "http://localhost:8000"
     PROJECT_ROOT: str = str(Path(__file__).resolve().parents[2])
 
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def _normalize_database_url(cls, v: str) -> str:
+        if isinstance(v, str):
+            v = v.strip()
+            if v.startswith("postgres://"):
+                return "postgresql://" + v[len("postgres://"):]
+        return v
+
 
 settings = Settings()
+

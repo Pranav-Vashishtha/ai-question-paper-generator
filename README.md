@@ -186,6 +186,41 @@ pytest backend/tests/ -v
 
 ---
 
+## Deployment (Render)
+
+The application is structured for straightforward deployment as a **Web Service** on [Render](https://render.com/).
+
+### Render Web Service Configuration
+- **Runtime**: Python 3
+- **Build Command**: `pip install -r requirements.txt`
+- **Start Command**:
+  ```bash
+  gunicorn "run_flask:app" --workers 1 --timeout 120 --bind 0.0.0.0:$PORT
+  ```
+- **Health Check Path**: `/health`
+
+### Environment Variables on Render
+| Variable | Required | Description | Example |
+| :--- | :--- | :--- | :--- |
+| `FLASK_SECRET_KEY` | **Yes** | 64-char random hex key for session signing | `python -c "import secrets; print(secrets.token_hex(32))"` |
+| `DATABASE_URL` | No | SQLite default, or Render PostgreSQL internal connection string | `postgresql://user:pass@dpg-host.render.com/dbname` |
+| `SESSION_COOKIE_SECURE` | Recommended | Flags cookies with `Secure` flag over Render's HTTPS | `true` |
+| `LLM_PROVIDER` | No | Remote LLM provider (`groq`, `gemini`, or `local`) | `groq` |
+| `LLM_API_KEY` | If remote | API Key for LLM service | `gsk_...` |
+| `LLM_MODEL` | If remote | Model ID for question generation | `llama-3.3-70b-versatile` |
+
+### Database & Migration Behavior
+- **Automatic Migration & Dialect Conversion**: If using Render Managed PostgreSQL (`DATABASE_URL`), any connection string beginning with `postgres://` is automatically normalized to `postgresql://`.
+- **Automatic Seeding**: On a fresh database, tables are created automatically (`init_db`) and default seed questions are populated from `data/sample/question_bank.json`.
+- **Idempotent Updates**: Column additions (`subject`, `owner_id`, `fallback_used`) use dialect-agnostic SQLAlchemy inspection and execute cleanly on both SQLite and PostgreSQL.
+
+### Free-Tier Limits & Considerations
+1. **Cold Starts / Spin-Down**: Render's free tier spins down web services after 15 minutes of inactivity. Incoming requests can take 40–60 seconds to boot the container; the `--timeout 120` flag prevents Gunicorn worker boot timeouts during cold starts.
+2. **Ephemeral Disk**: Local disk storage on the free tier is ephemeral and clears upon container restarts or redeploys. Active working sessions in `data/sessions/` will reset upon redeploy. For permanent persistence, papers should be saved to the database archive via the **Save Paper** button.
+3. **RAM Constraints (512 MB)**: Because machine learning and document parsing libraries (`scikit-learn`, `reportlab`, `pypdf`) load in memory, keeping Gunicorn at `--workers 1` is strongly recommended on the 512 MB free tier to prevent Out-Of-Memory (OOM) errors.
+
+---
+
 ## Known Limitations / Deferred Items
 - **FastAPI Stub (`/api/syllabus/upload`)**: Unused legacy endpoint in the FastAPI router (dead code kept for existing backend tests).
 - **Session Duration**: Server-side file sessions expire after 2 hours; active browser papers should be saved to the database archive via "Save Paper" for permanent access.

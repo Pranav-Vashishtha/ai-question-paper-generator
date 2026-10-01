@@ -1745,6 +1745,75 @@ Dynamic Programming, Greedy Algorithms, Backtracking, Divide and Conquer.
         assert "Advanced Algorithms" not in unit_name
 
 
+# ── 16. Render Deployment Readiness Tests ────────────────────────────────────
+
+def test_database_url_postgres_scheme_normalization():
+    """DATABASE_URL starting with postgres:// must be normalized to postgresql://."""
+    from backend.app.config import Settings
+    s = Settings(DATABASE_URL="postgres://render_user:secret_pass@dpg-host.render.com/app_db")
+    assert s.DATABASE_URL == "postgresql://render_user:secret_pass@dpg-host.render.com/app_db"
+
+    # Standard sqlite URL remains unchanged
+    s_sqlite = Settings(DATABASE_URL="sqlite:///./test.db")
+    assert s_sqlite.DATABASE_URL == "sqlite:///./test.db"
+
+
+def test_session_cookie_secure_configurable_by_env_var(monkeypatch):
+    """SESSION_COOKIE_SECURE must be configurable by environment variable."""
+    import importlib
+    import flask_app.config as f_cfg
+
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "true")
+    importlib.reload(f_cfg)
+    assert f_cfg.FlaskConfig.SESSION_COOKIE_SECURE is True
+
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
+    importlib.reload(f_cfg)
+    assert f_cfg.FlaskConfig.SESSION_COOKIE_SECURE is False
+
+
+def test_init_db_creates_tables_and_seeds_bank_on_fresh_db():
+    """init_db creates tables and seeds default question bank on fresh database."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from backend.app.db.session import init_db
+    from backend.app.db.models import Question
+
+    mem_engine = create_engine("sqlite:///:memory:")
+    init_db(mem_engine)
+
+    maker = sessionmaker(bind=mem_engine)
+    with maker() as session:
+        qs = session.query(Question).all()
+        assert len(qs) >= 2
+        subjects = {q.subject for q in qs}
+        assert "Operating Systems" in subjects
+        assert "Database Management Systems" in subjects
+
+    # Verify idempotency (calling init_db again does not duplicate records)
+    init_db(mem_engine)
+    with maker() as session:
+        count = session.query(Question).count()
+        assert count == len(qs)
+
+
+def test_health_endpoint_for_render_health_check(client):
+    """Render health check endpoint GET /health returns 200 OK and status ok."""
+    r = client.get("/health")
+    assert r.status_code == 200
+    data = r.json
+    assert data.get("status") == "ok"
+    assert "service" in data
+
+
+def test_data_folders_auto_created_on_startup(app):
+    """Session and upload temporary directories are auto-created on application startup."""
+    from pathlib import Path
+    assert Path(app.config["SESSION_FILE_DIR"]).exists()
+    assert Path(app.config["UPLOAD_TEMP_DIR"]).exists()
+
+
+
 
 
 

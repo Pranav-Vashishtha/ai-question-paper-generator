@@ -36,15 +36,19 @@ class FlaskConfig:
     # ── Flask signed-cookie settings ──────────────────────────────────────────
     SESSION_COOKIE_HTTPONLY: bool = True
     SESSION_COOKIE_SAMESITE: str = "Lax"
-    # Set FLASK_COOKIE_SECURE=true when serving over HTTPS in production
-    SESSION_COOKIE_SECURE: bool = os.getenv("FLASK_COOKIE_SECURE", "false").lower() == "true"
+    # Set SESSION_COOKIE_SECURE=true (or FLASK_COOKIE_SECURE=true) when serving over HTTPS in production
+    SESSION_COOKIE_SECURE: bool = (
+        os.getenv("SESSION_COOKIE_SECURE", os.getenv("FLASK_COOKIE_SECURE", "false")).lower()
+        in ("true", "1", "yes")
+    )
 
     # ── LLM / database (same env vars as the FastAPI backend) ─────────────────
     LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "local")
     LLM_API_KEY: str = os.getenv("LLM_API_KEY", os.getenv("GROQ_API_KEY", ""))
     LLM_MODEL: str = os.getenv("LLM_MODEL", os.getenv("GROQ_MODEL", "local-fallback"))
     LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", os.getenv("GROQ_BASE_URL", ""))
-    DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./question_paper.db")
+    _raw_db = os.getenv("DATABASE_URL", "sqlite:///./question_paper.db").strip()
+    DATABASE_URL: str = ("postgresql://" + _raw_db[len("postgres://"):]) if _raw_db.startswith("postgres://") else _raw_db
 
 
 class TestingConfig(FlaskConfig):

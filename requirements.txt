@@ -1,28 +1,24 @@
-fastapi==0.115.0
-uvicorn==0.30.6
+# Core Framework & Production Server
+flask>=3.0,<4.0
+gunicorn>=22.0.0
+psycopg2-binary>=2.9.9
+python-dotenv>=1.0,<2.0
+
+# Database & Schema
+sqlalchemy==2.0.35
 pydantic==2.9.2
 pydantic-settings==2.5.2
-sqlalchemy==2.0.35
-# Document and data processing
+
+# Document Processing & Machine Learning
 pypdf==5.0.1
 python-docx==1.1.2
 reportlab==4.2.5
 scikit-learn==1.5.2
+requests==2.32.2
 
-# Active Web Application (Flask)
-flask>=3.0,<4.0
-python-dotenv>=1.0,<2.0
-
-# Backend testing harness & APIs (FastAPI)
+# Testing & FastAPI harness (kept for regression tests)
 fastapi==0.115.0
 uvicorn==0.30.6
-pydantic==2.9.2
-pydantic-settings==2.5.2
-sqlalchemy==2.0.35
 python-multipart==0.0.9
-requests==2.32.2
 httpx==0.28.1
 pytest==8.3.3
-
-# Legacy UI (optional, kept for frontend/ compatibility)
-streamlit==1.39.0

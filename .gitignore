@@ -27,3 +27,5 @@ question_paper.db.bak
 .venv/
 __pycache__/
 .pytest_cache/
+
+.venv_test/

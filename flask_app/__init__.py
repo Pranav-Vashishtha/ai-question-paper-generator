@@ -20,10 +20,17 @@ def create_app(config_class: type = FlaskConfig) -> Flask:
     )
     app.logger.setLevel(logging.INFO)
 
-    # DB (shared SQLite with FastAPI)
+    # DB (shared SQLite/PostgreSQL with FastAPI)
     from backend.app.db.session import init_db
     with app.app_context():
         init_db()
+
+    # Auto-create data directories on startup (sessions, uploads)
+    from pathlib import Path
+    for cfg_key in ("SESSION_FILE_DIR", "UPLOAD_TEMP_DIR"):
+        p = app.config.get(cfg_key)
+        if p:
+            Path(p).mkdir(parents=True, exist_ok=True)
 
     # File-based session store
     store = SessionStore(
