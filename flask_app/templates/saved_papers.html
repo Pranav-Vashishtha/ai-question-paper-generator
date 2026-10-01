@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}Saved Papers{% endblock %}
+
+{% block content %}
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;margin-bottom:1rem;">
+  <div>
+    <h1>📁 Saved Papers</h1>
+    <p style="color:var(--text-muted);margin:0">Access, view, download, and manage your saved question papers.</p>
+  </div>
+  <div class="btn-group">
+    <a href="{{ url_for('generation.review_page') }}" class="btn btn-secondary btn-sm">📋 Current Review</a>
+    <a href="{{ url_for('syllabus.upload_form') }}" class="btn btn-primary btn-sm">➕ New Paper</a>
+  </div>
+</div>
+
+<div class="alert alert-info">
+  ℹ <strong>Note:</strong> Papers are tied to this browser.
+</div>
+
+{% if not papers %}
+<div class="card" style="text-align:center;padding:3rem 1.5rem;">
+  <div style="font-size:2.5rem;margin-bottom:0.75rem;">📄</div>
+  <h3>No Saved Papers Found</h3>
+  <p style="margin-bottom:1.5rem;">You haven't saved any question papers yet. Once you generate and review a paper, click <strong>Save Paper</strong> to archive it here.</p>
+  <a href="{{ url_for('syllabus.upload_form') }}" class="btn btn-primary">Start Question Paper Generator ➔</a>
+</div>
+{% else %}
+<div class="card" style="padding:0;overflow-x:auto;">
+  <table class="table" style="width:100%;border-collapse:collapse;text-align:left;">
+    <thead>
+      <tr style="border-bottom:1px solid var(--border);color:var(--text-muted);font-size:0.78rem;text-transform:uppercase;letter-spacing:0.04em;">
+        <th style="padding:0.85rem 1.2rem;">Title &amp; Subject</th>
+        <th style="padding:0.85rem 1.2rem;">Marks &amp; Qs</th>
+        <th style="padding:0.85rem 1.2rem;">Date Saved</th>
+        <th style="padding:0.85rem 1.2rem;">Status</th>
+        <th style="padding:0.85rem 1.2rem;text-align:right;">Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for p in papers %}
+      <tr style="border-bottom:1px solid var(--border);">
+        <td style="padding:0.85rem 1.2rem;">
+          <a href="{{ url_for('saved_papers.view_paper', paper_id=p.id) }}" style="font-weight:600;color:var(--accent);text-decoration:none;">
+            {{ p.title | e }}
+          </a>
+          {% if p.subject %}
+          <div style="font-size:0.8rem;color:var(--text-muted);">{{ p.subject | e }}{% if p.semester %} · {{ p.semester | e }}{% endif %}</div>
+          {% endif %}
+        </td>
+        <td style="padding:0.85rem 1.2rem;white-space:nowrap;">
+          <strong>{{ p.total_marks }}</strong> marks
+          <div style="font-size:0.8rem;color:var(--text-muted);">{{ p.question_count }} questions</div>
+        </td>
+        <td style="padding:0.85rem 1.2rem;white-space:nowrap;font-size:0.85rem;color:var(--text-muted);">
+          {{ p.created_at.strftime('%Y-%m-%d %H:%M') if p.created_at else '—' }}
+        </td>
+        <td style="padding:0.85rem 1.2rem;white-space:nowrap;">
+          {% if p.fallback_used %}
+          <span class="badge" style="background:rgba(243,156,18,0.15);color:#f39c12;border:1px solid rgba(243,156,18,0.3);font-size:0.72rem;">fallback</span>
+          {% else %}
+          <span class="badge" style="background:rgba(46,204,113,0.15);color:#2ecc71;border:1px solid rgba(46,204,113,0.3);font-size:0.72rem;">LLM generated</span>
+          {% endif %}
+        </td>
+        <td style="padding:0.85rem 1.2rem;text-align:right;white-space:nowrap;">
+          <div style="display:inline-flex;gap:0.35rem;align-items:center;">
+            <a href="{{ url_for('saved_papers.view_paper', paper_id=p.id) }}" class="btn btn-secondary btn-sm" title="View details">👁 View</a>
+            <a href="{{ url_for('saved_papers.download_saved_paper', paper_id=p.id, fmt='pdf') }}" class="btn btn-secondary btn-sm" title="Download PDF">PDF</a>
+            <a href="{{ url_for('saved_papers.download_saved_paper', paper_id=p.id, fmt='docx') }}" class="btn btn-secondary btn-sm" title="Download DOCX">DOCX</a>
+            <a href="{{ url_for('saved_papers.download_saved_paper', paper_id=p.id, fmt='json') }}" class="btn btn-secondary btn-sm" title="Download JSON">JSON</a>
+            <button type="button" class="btn btn-sm" style="background:rgba(231,76,60,0.15);color:#e74c3c;border:1px solid rgba(231,76,60,0.3);" onclick="deleteSavedPaper({{ p.id }}, this)" title="Delete paper">🗑</button>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+<div class="nav-links">
+  <a href="{{ url_for('main.home') }}" class="btn btn-secondary">🏠 Home</a>
+  <a href="{{ url_for('generation.review_page') }}" class="btn btn-secondary">📋 Current Review</a>
+</div>
+{% endblock %}

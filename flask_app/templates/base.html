@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}AI Question Paper Generator{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  {% block head %}{% endblock %}
+</head>
+<body>
+<div class="layout">
+
+  <!-- ── Sidebar ────────────────────────────────────────────────────────── -->
+  <nav class="sidebar">
+    <div class="brand"><a href="/">📝 QPaper</a></div>
+
+    <div class="steps">
+      {% set _steps = [
+        (1, "Syllabus Upload",          "/upload",    false,                        workflow.has_syllabus),
+        (2, "Configure &amp; Blueprint","/blueprint", not workflow.has_syllabus,    workflow.has_blueprint),
+        (3, "Question Bank",            "/questions", false,                        false),
+        (4, "Generate &amp; Review",    "/review",    not workflow.has_blueprint,   workflow.has_paper),
+        (5, "Export",                   "/export",    not workflow.has_paper,        false),
+        (6, "Saved Papers",             "/saved-papers", false,                     false),
+      ] %}
+      {% for n, label, url, locked, done in _steps %}
+        {% set _active = request.path == url or (url != '/' and request.path.startswith(url)) %}
+        {% if locked %}
+          <span class="step locked">
+        {% else %}
+          <a class="step {% if _active %}active{% elif done %}done{% endif %}" href="{{ url }}">
+        {% endif %}
+          <span class="step-badge">
+            {% if done and not _active %}✓{% else %}{{ n }}{% endif %}
+          </span>
+          <span class="step-label">{{ label }}</span>
+          {% if locked %}<span class="step-lock">🔒</span>{% endif %}
+        {% if locked %}</span>{% else %}</a>{% endif %}
+      {% endfor %}
+    </div>
+
+    <div class="sidebar-footer">
+      {% if workflow.has_syllabus or workflow.has_blueprint or workflow.has_paper %}
+      <form method="POST" action="{{ url_for('main.reset_session') }}" style="margin-bottom: 0.6rem;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-secondary" style="width: 100%; font-size: 0.8rem; padding: 0.45rem 0.5rem; display: flex; align-items: center; justify-content: center; gap: 0.4rem; cursor: pointer; border-color: rgba(239, 68, 68, 0.4); color: #f87171;" title="Clear active workflow and start a new paper" onclick="return confirm('Clears current work. Saved papers are kept.');">
+          🔄 Start New Paper
+        </button>
+      </form>
+      {% endif %}
+      <a href="/">🏠 Home</a>
+    </div>
+  </nav>
+
+  <!-- ── Main content ───────────────────────────────────────────────────── -->
+  <main class="content">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+    <div class="alerts">
+      {% for cat, msg in messages %}
+      <div class="alert alert-{{ cat }}">
+        {{ msg }}
+        <button class="alert-close" onclick="this.parentElement.remove()">×</button>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% endwith %}
+
+    {% block content %}{% endblock %}
+  </main>
+
+</div>
+<script src="{{ url_for('static', filename='js/main.js') }}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Syllabus Upload{% endblock %}
+
+{% block content %}
+<h1>📄 Syllabus Upload</h1>
+<p>Upload course syllabi in TXT, PDF, or DOCX format (max 10 MB). The parser extracts units, topics, and learning objectives.</p>
+<hr>
+
+<form method="post" action="{{ url_for('syllabus.upload') }}" enctype="multipart/form-data">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="card">
+    <div class="upload-area" id="upload-area">
+      <input type="file" name="file" id="file-input" accept=".txt,.pdf,.docx">
+      <span class="upload-icon">📂</span>
+      <div>Drag &amp; drop a file here, or <strong>click to browse</strong></div>
+      <div style="font-size:.8rem;color:var(--text-muted);margin-top:.3rem">Accepted: TXT, PDF, DOCX</div>
+      <div class="upload-filename" id="upload-filename">
+        {% if syllabus %}Previously parsed: <em>{{ syllabus.subject }}</em>{% endif %}
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="form-group">
+      <label for="subject">Subject / Course Name <small>(optional — helps the parser)</small></label>
+      <input type="text" id="subject" name="subject" value="{{ subject }}" placeholder="e.g. Operating Systems">
+    </div>
+  </div>
+
+  <div class="btn-group">
+    <button type="submit" class="btn btn-primary">Parse Syllabus ➔</button>
+    {% if syllabus %}
+    <a href="{{ url_for('syllabus.upload_preview') }}" class="btn btn-secondary">View Last Result</a>
+    {% endif %}
+  </div>
+</form>
+{% endblock %}

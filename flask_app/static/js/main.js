@@ -1,0 +1,715 @@
+/* main.js — Flask Question Paper Generator */
+'use strict';
+
+// ── Tiny helpers ──────────────────────────────────────────────────────────────
+var $ = function(sel, ctx) { return (ctx || document).querySelector(sel); };
+var $$ = function(sel, ctx) { return Array.from((ctx || document).querySelectorAll(sel)); };
+
+// ── Alert auto-dismiss (5 s) ──────────────────────────────────────────────────
+$$('.alert').forEach(function(el) {
+    setTimeout(function() {
+        el.style.opacity = '0';
+        setTimeout(function() { el.remove(); }, 450);
+    }, 5000);
+});
+
+// ── Inline alert helper ───────────────────────────────────────────────────────
+function showAlert(msg, type) {
+    var container = $('.alerts') || $('.content');
+    if (!container) return;
+    var div = document.createElement('div');
+    div.className = 'alert alert-' + (type || 'info');
+    div.innerHTML = msg + '<button class="alert-close" onclick="this.parentElement.remove()">×</button>';
+    container.prepend(div);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  BLUEPRINT — dynamic section management
+// ═══════════════════════════════════════════════════════════════════════════════
+var QTYPES = [
+    ['MCQ','MCQ'], ['VERY_SHORT_ANSWER','Very Short Answer'],
+    ['SHORT_ANSWER','Short Answer'], ['DESCRIPTIVE','Descriptive'],
+    ['NUMERICAL','Numerical'], ['PROBLEM_SOLVING','Problem Solving'],
+    ['CASE_BASED','Case Based'], ['MIXED','Mixed']
+];
+var DIFFS  = ['EASY','MEDIUM','HARD','MIXED'];
+var BLOOMS = ['REMEMBER','UNDERSTAND','APPLY','ANALYZE','EVALUATE','CREATE','MIXED'];
+
+// Running count of sections currently in the DOM
+var _secCount = 0;
+
+function _sectionLabel(idx) {
+    // 0→A, 1→B, …, 25→Z, 26→AA, etc.
+    var label = '', v = idx + 1;
+    while (v > 0) { v--; label = String.fromCharCode(65 + (v % 26)) + label; v = Math.floor(v / 26); }
+    return 'Section ' + label;
+}
+
+function _makeSelect(name, opts, cur, idx) {
+    return '<select name="' + name + '_' + idx + '">' +
+        opts.map(function(o) {
+            var val = Array.isArray(o) ? o[0] : o;
+            var lbl = Array.isArray(o) ? o[1] : (o[0] + o.slice(1).toLowerCase().replace(/_/g,' '));
+            return '<option value="' + val + '"' + (val === cur ? ' selected' : '') + '>' + lbl + '</option>';
+        }).join('') + '</select>';
+}
+
+function _makeSectionHtml(idx, s) {
+    s = s || {};
+    var reqCount = s.required_question_count || 1;
+    var ic  = !!s.internal_choice;
+    var pairs = s.choice_pair_count || 0;
+    return [
+        '<div class="section-row" id="srow_', idx, '">',
+          '<div class="section-header">',
+            '<span>', _sectionLabel(idx), '</span>',
+            '<button type="button" class="section-remove" onclick="removeSection(', idx, ')">✕</button>',
+          '</div>',
+          '<div class="row-3">',
+            '<div class="form-group"><label>Section Name</label>',
+              '<input type="text" name="sn_', idx, '" value="', (s.name || _sectionLabel(idx)).replace(/"/g,'&quot;'), '"></div>',
+            '<div class="form-group"><label>Required Questions</label>',
+              '<input type="number" name="sr_', idx, '" id="req_', idx, '" min="1" max="500" value="', reqCount, '" oninput="syncPairMax(', idx, ')"></div>',
+            '<div class="form-group"><label>Marks / Question</label>',
+              '<input type="number" name="sm_', idx, '" min="1" max="1000" value="', (s.marks_per_question || 1), '"></div>',
+          '</div>',
+          '<div class="row-3">',
+            '<div class="form-group"><label>Question Type</label>', _makeSelect('st', QTYPES, s.question_type || 'MIXED', idx), '</div>',
+            '<div class="form-group"><label>Difficulty</label>', _makeSelect('sd', DIFFS, s.difficulty || 'MIXED', idx), '</div>',
+            '<div class="form-group"><label>Bloom Level</label>', _makeSelect('sb', BLOOMS, s.bloom_level || 'MIXED', idx), '</div>',
+          '</div>',
+          '<div class="row-2">',
+            '<div class="form-group">',
+              '<label class="inline">',
+                '<input type="checkbox" name="sic_', idx, '" id="sic_', idx, '"', (ic ? ' checked' : ''),
+                ' onchange="togglePairs(', idx, ')"> Enable Internal Choice (OR pairs)',
+              '</label>',
+            '</div>',
+            '<div class="form-group"><label>OR Pairs</label>',
+              '<input type="number" name="sp_', idx, '" id="sp_', idx, '" min="0" max="', reqCount, '" value="', pairs, '"', (ic ? '' : ' disabled'), '>',
+            '</div>',
+          '</div>',
+        '</div>'
+    ].join('');
+}
+
+function togglePairs(idx) {
+    var cb   = $('#sic_' + idx);
+    var pair = $('#sp_'  + idx);
+    if (!cb || !pair) return;
+    pair.disabled = !cb.checked;
+    if (!cb.checked) pair.value = 0;
+}
+
+function syncPairMax(idx) {
+    var req  = $('#req_' + idx);
+    var pair = $('#sp_'  + idx);
+    if (!req || !pair) return;
+    pair.max = req.value;
+    if (parseInt(pair.value) > parseInt(req.value)) pair.value = req.value;
+}
+
+function removeSection(idx) {
+    var row = $('#srow_' + idx);
+    if (row) { row.remove(); _secCount--; }
+    var el = $('#section-count');
+    if (el) el.value = _secCount;
+}
+
+// Called when the section-count input changes (the JS fix for Streamlit's outside-form bug)
+function syncSectionCount() {
+    var el = $('#section-count');
+    if (!el) return;
+    var target = Math.max(1, Math.min(30, parseInt(el.value) || 1));
+    el.value = target;
+    var container = $('#sections-container');
+    if (!container) return;
+
+    while (_secCount < target) {
+        container.insertAdjacentHTML('beforeend', _makeSectionHtml(_secCount, null));
+        _secCount++;
+    }
+    while (_secCount > target) {
+        _secCount--;
+        var row = $('#srow_' + _secCount);
+        if (row) row.remove();
+    }
+}
+
+// ── Toggle optional distribution/weight blocks ────────────────────────────────
+function toggleOptional(cbId, blockId) {
+    var cb  = $('#' + cbId);
+    var blk = $('#' + blockId);
+    if (cb && blk) blk.style.display = cb.checked ? 'block' : 'none';
+}
+
+// ── Collect the full blueprint payload from the form ─────────────────────────
+function collectBlueprint() {
+    var f = $('#blueprint-form');
+    if (!f) return null;
+
+    function fv(n) { var el = f.querySelector('[name="' + n + '"]'); return el ? el.value.trim() : ''; }
+    function fn(n) { var el = f.querySelector('[name="' + n + '"]'); return el ? (parseInt(el.value) || 0) : 0; }
+    function fc(n) { var el = f.querySelector('[name="' + n + '"]'); return el ? el.checked : false; }
+
+    var sections = [];
+    for (var i = 0; i < _secCount; i++) {
+        var row = $('#srow_' + i);
+        if (!row) continue;
+        var ic = row.querySelector('[name="sic_' + i + '"]');
+        sections.push({
+            name: fv('sn_' + i),
+            question_type: fv('st_' + i),
+            required_question_count: fn('sr_' + i) || 1,
+            marks_per_question: fn('sm_' + i) || 1,
+            difficulty: fv('sd_' + i),
+            bloom_level: fv('sb_' + i),
+            internal_choice: ic ? ic.checked : false,
+            choice_pair_count: (ic && ic.checked) ? fn('sp_' + i) : 0,
+        });
+    }
+
+    var instructions = fv('instructions').split('\n').map(function(l) { return l.trim(); }).filter(Boolean);
+
+    var payload = {
+        institution: fv('institution'), exam_name: fv('exam_name'),
+        academic_session: fv('academic_session'), subject: fv('subject'),
+        course_code: fv('course_code'), semester: fv('semester'),
+        exam_date: fv('exam_date'), duration: fv('duration'),
+        total_marks: fn('total_marks'),
+        instructions: instructions,
+        number_of_sections: _secCount,
+        number_of_questions: sections.reduce(function(a, s) { return a + s.required_question_count; }, 0),
+        sections: sections,
+        unit_weightage: {}, topic_weightage: {},
+        difficulty_distribution: {}, bloom_distribution: {},
+    };
+
+    if (fc('configure_difficulty')) {
+        ['EASY','MEDIUM','HARD'].forEach(function(d) {
+            var el = f.querySelector('[name="diff_' + d + '"]');
+            if (el) payload.difficulty_distribution[d] = parseInt(el.value) || 0;
+        });
+    }
+    if (fc('configure_bloom')) {
+        ['REMEMBER','UNDERSTAND','APPLY','ANALYZE','EVALUATE','CREATE'].forEach(function(b) {
+            var el = f.querySelector('[name="bloom_' + b + '"]');
+            if (el) payload.bloom_distribution[b] = parseInt(el.value) || 0;
+        });
+    }
+    $$('[data-unit]', f).forEach(function(el) {
+        if (fc('configure_units')) payload.unit_weightage[el.dataset.unit] = parseInt(el.value) || 0;
+    });
+    $$('[data-topic]', f).forEach(function(el) {
+        if (fc('configure_topics')) payload.topic_weightage[el.dataset.topic] = parseInt(el.value) || 0;
+    });
+
+    return payload;
+}
+
+// ── Blueprint AJAX validate ───────────────────────────────────────────────────
+async function validateBlueprint() {
+    var btn = $('#validate-btn');
+    var resultEl = $('#blueprint-result');
+    if (!btn) return;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Validating…';
+
+    var blueprint = collectBlueprint();
+    try {
+        var resp = await fetch('/blueprint/validate', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': getCsrfToken()
+            },
+            body: JSON.stringify({ blueprint: blueprint })
+        });
+        var data = await resp.json();
+        _showBlueprintResult(data);
+    } catch (e) {
+        showAlert('Network error: ' + e.message, 'error');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = 'Validate Blueprint';
+    }
+}
+
+function _showBlueprintResult(data) {
+    var el = $('#blueprint-result');
+    if (!el) return;
+    el.style.display = 'block';
+    var isValid = data.is_valid;
+    var html = '<div class="card">';
+
+    if (isValid) {
+        html += '<div class="alert alert-success">✅ Blueprint is valid and ready for generation.</div>';
+        var d = data.details || {};
+        if (d.section_calculations && d.section_calculations.length) {
+            html += '<div style="margin-bottom:.75rem">';
+            d.section_calculations.forEach(function(s) {
+                html += '<div class="calc-row"><span class="calc-name">' + s.name + '</span>' +
+                    '<span class="calc-val">' + s.required_question_count + ' q × ' + s.marks_per_question + ' m = ' + s.required_marks + ' marks' +
+                    (s.displayed_question_count > s.required_question_count ? ' (' + s.displayed_question_count + ' displayed)' : '') + '</span></div>';
+            });
+            html += '</div>';
+            html += '<div class="totals-row">Total marks: <strong>' + d.calculated_total_marks + '</strong> &nbsp;·&nbsp; Target: <strong>' + d.target_total_marks + '</strong> &nbsp;·&nbsp; Required Q: <strong>' + d.required_question_count + '</strong> &nbsp;·&nbsp; Displayed Q: <strong>' + d.displayed_question_count + '</strong></div>';
+        }
+        html += '<div class="btn-group" style="margin-top:1rem"><a href="/review" class="btn btn-primary">➔ Generate &amp; Review Paper</a><a href="/questions" class="btn btn-secondary">Browse Question Bank</a></div>';
+    } else {
+        html += '<div class="alert alert-error">❌ Blueprint has errors. Fix them and validate again.</div>';
+        if (data.errors && data.errors.length) {
+            html += '<ul class="error-list">' + data.errors.map(function(e) { return '<li>' + e + '</li>'; }).join('') + '</ul>';
+        }
+    }
+    if (data.warnings && data.warnings.length) {
+        html += '<div class="alert alert-warning" style="margin-top:.5rem">⚠ ' + data.warnings.join('; ') + '</div>';
+    }
+    html += '</div>';
+    el.innerHTML = html;
+    el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  PAPER GENERATION — AJAX with spinner
+// ═══════════════════════════════════════════════════════════════════════════════
+async function generatePaper() {
+    var btn    = $('#generate-btn');
+    var status = $('#generate-status');
+    if (!btn) return;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Generating… (this may take 1–2 minutes)';
+    if (status) status.innerHTML = '';
+
+    try {
+        var resp = await fetch('/generate', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': getCsrfToken()
+            },
+            body: JSON.stringify({})
+        });
+        var data = await resp.json();
+        if (resp.ok) {
+            if (data.fallback_used && status) {
+                status.innerHTML = '<div class="alert alert-warning">⚠ Local fallback was used — LLM provider unavailable. Check server logs.</div>';
+                // Small delay so user can read the warning before reload
+                setTimeout(function() { window.location.reload(); }, 1800);
+            } else {
+                window.location.reload();
+            }
+        } else {
+            if (status) status.innerHTML = '<div class="alert alert-error">❌ ' + (data.error || 'Generation failed') + '</div>';
+            btn.disabled = false;
+            btn.textContent = 'Generate, Validate & Assemble Paper';
+        }
+    } catch (e) {
+        if (status) status.innerHTML = '<div class="alert alert-error">Network error: ' + e.message + '</div>';
+        btn.disabled = false;
+        btn.textContent = 'Generate, Validate & Assemble Paper';
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  QUESTION BANK SEARCH — AJAX
+// ═══════════════════════════════════════════════════════════════════════════════
+async function searchQuestions() {
+    var kw   = ($('#search-keyword') || {}).value || '';
+    var unit = ($('#search-unit')    || {}).value || '';
+    var subj = ($('#search-subject') || {}).value || '';
+    var tbody  = $('#q-tbody');
+    var countEl = $('#q-count');
+    if (!tbody) return;
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-muted)">Searching…</td></tr>';
+
+    try {
+        var resp = await fetch('/questions/search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                keyword: kw.trim(),
+                unit: unit === 'All' ? '' : unit,
+                subject: subj === 'All' ? '' : subj
+            })
+        });
+        var data = await resp.json();
+        _renderQuestions(data.questions || [], tbody, countEl);
+    } catch (e) {
+        tbody.innerHTML = '<tr><td colspan="7" style="color:var(--error)">Search failed: ' + e.message + '</td></tr>';
+    }
+}
+
+function _renderQuestions(qs, tbody, countEl) {
+    if (countEl) countEl.textContent = qs.length + ' result' + (qs.length !== 1 ? 's' : '');
+    if (!qs.length) {
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-muted)">No questions found.</td></tr>';
+        return;
+    }
+    tbody.innerHTML = qs.map(function(q) {
+        var srcBadge = (q.source === 'user')
+            ? '<span class="badge badge-user" style="font-size:.75rem">user</span>'
+            : '<span class="badge badge-secondary" style="font-size:.75rem">' + _esc(q.source || 'bank') + '</span>';
+        return '<tr>' +
+            '<td class="truncate" title="' + _esc(q.question_text || '') + '">' + _esc((q.question_text || '').substring(0, 140)) + (q.question_text && q.question_text.length > 140 ? '…' : '') + '</td>' +
+            '<td>' + _esc(q.subject || '—') + '</td>' +
+            '<td>' + _esc(q.topic || '—') + '</td>' +
+            '<td>' + _esc(q.question_type || '') + '</td>' +
+            '<td>' + (q.marks || '') + '</td>' +
+            '<td>' + _esc(q.difficulty || '') + '/' + _esc(q.bloom_level || '') + '</td>' +
+            '<td>' + srcBadge + '</td>' +
+        '</tr>';
+    }).join('');
+}
+
+function _esc(str) {
+    return String(str || '')
+        .replace(/&/g,'&amp;')
+        .replace(/</g,'&lt;')
+        .replace(/>/g,'&gt;')
+        .replace(/"/g,'&quot;')
+        .replace(/'/g,'&#39;');
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  UPLOAD — drag-and-drop enhancement
+// ═══════════════════════════════════════════════════════════════════════════════
+(function() {
+    var area = $('.upload-area');
+    var inp  = area && area.querySelector('input[type="file"]');
+    if (!area || !inp) return;
+
+    area.addEventListener('click', function(e) {
+        if (e.target !== inp) inp.click();
+    });
+    area.addEventListener('dragover', function(e) { e.preventDefault(); area.classList.add('drag-over'); });
+    area.addEventListener('dragleave', function() { area.classList.remove('drag-over'); });
+    area.addEventListener('drop', function(e) {
+        e.preventDefault(); area.classList.remove('drag-over');
+        if (e.dataTransfer.files[0]) {
+            // DataTransfer is read-only in some browsers; just show the name
+            var lbl = $('#upload-filename');
+            if (lbl) lbl.textContent = e.dataTransfer.files[0].name;
+            // Assign via DataTransfer if supported
+            try { inp.files = e.dataTransfer.files; } catch(_) {}
+        }
+    });
+    inp.addEventListener('change', function() {
+        var lbl = $('#upload-filename');
+        if (lbl && inp.files[0]) lbl.textContent = inp.files[0].name;
+    });
+})();
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  DOM READY — initialise blueprint sections
+// ═══════════════════════════════════════════════════════════════════════════════
+document.addEventListener('DOMContentLoaded', function() {
+    var container = $('#sections-container');
+    if (!container) return;
+
+    // _initialSections and _defaultSectionCount are set by the blueprint template
+    var initial  = (typeof _initialSections    !== 'undefined') ? _initialSections    : [];
+    var defCount = (typeof _defaultSectionCount !== 'undefined') ? _defaultSectionCount : 1;
+    var countEl  = $('#section-count');
+
+    if (initial.length > 0) {
+        initial.forEach(function(s, i) {
+            container.insertAdjacentHTML('beforeend', _makeSectionHtml(i, s));
+            _secCount++;
+        });
+    } else {
+        var n = defCount;
+        for (var i = 0; i < n; i++) {
+            container.insertAdjacentHTML('beforeend', _makeSectionHtml(i, null));
+            _secCount++;
+        }
+    }
+    if (countEl) countEl.value = _secCount;
+
+    // Restore optional block visibility
+    ['configure_difficulty','configure_bloom','configure_units','configure_topics'].forEach(function(id) {
+        var cb  = $('#' + id);
+        var blk = $('#block_' + id);
+        if (cb && blk) blk.style.display = cb.checked ? 'block' : 'none';
+    });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  CSRF & REVIEW PAGE ACTIONS (Save to Bank, Replace Question)
+// ═══════════════════════════════════════════════════════════════════════════════
+function getCsrfToken() {
+    var meta = $('meta[name="csrf-token"]');
+    return meta ? meta.getAttribute('content') : '';
+}
+
+async function saveQuestionToBank(secIdx, qIdx, btn) {
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Saving…';
+    }
+    try {
+        var resp = await fetch('/review/save-to-bank', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': getCsrfToken()
+            },
+            body: JSON.stringify({
+                section_idx: secIdx,
+                question_idx: qIdx
+            })
+        });
+        var data = await resp.json();
+        if (resp.ok) {
+            showAlert('✅ ' + (data.message || 'Saved to question bank!'), 'success');
+            if (btn) {
+                btn.textContent = '✓ Saved';
+                btn.classList.remove('btn-secondary');
+                btn.classList.add('btn-success');
+            }
+        } else {
+            showAlert('❌ ' + (data.error || 'Failed to save question to bank.'), 'error');
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = '💾 Save to Bank';
+            }
+        }
+    } catch (e) {
+        showAlert('Network error: ' + e.message, 'error');
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = '💾 Save to Bank';
+        }
+    }
+}
+
+function openReplaceModal(secIdx, qIdx) {
+    var qEl = $('#q_' + secIdx + '_' + qIdx);
+    if (!qEl) return;
+
+    var sTitle = qEl.dataset.stitle || 'Section';
+    var qNum = qEl.dataset.qnum || (qIdx + 1);
+    var qType = (qEl.dataset.qtype || 'SHORT_ANSWER').toUpperCase();
+    var marks = qEl.dataset.marks || '1';
+    var topic = qEl.dataset.topic || '—';
+    var text = qEl.dataset.text || '';
+    var diff = qEl.dataset.difficulty || 'MEDIUM';
+    var bloom = qEl.dataset.bloom || 'UNDERSTAND';
+
+    $('#replace-modal-title').textContent = '✏ Replace Question Q' + qNum;
+    $('#modal-lock-section').textContent = sTitle;
+    $('#modal-lock-type').textContent = qType;
+    $('#modal-lock-marks').textContent = marks + ' mark' + (marks != 1 ? 's' : '');
+    $('#modal-lock-topic').textContent = topic;
+
+    $('#modal-sidx').value = secIdx;
+    $('#modal-qidx').value = qIdx;
+    $('#modal-qtype').value = qType;
+    $('#modal-qtext').value = text;
+    $('#modal-difficulty').value = diff;
+    $('#modal-bloom').value = bloom;
+    $('#modal-also-save').checked = false;
+    $('#modal-status').innerHTML = '';
+
+    var mcqBox = $('#modal-mcq-options');
+    if (qType === 'MCQ') {
+        mcqBox.style.display = 'block';
+        var opts = [];
+        try {
+            opts = JSON.parse(qEl.dataset.options || '[]');
+        } catch (_) {}
+        $('#modal-opt-a').value = (opts[0] || '').replace(/^[A-D][\)\.]\s*/, '');
+        $('#modal-opt-b').value = (opts[1] || '').replace(/^[A-D][\)\.]\s*/, '');
+        $('#modal-opt-c').value = (opts[2] || '').replace(/^[A-D][\)\.]\s*/, '');
+        $('#modal-opt-d').value = (opts[3] || '').replace(/^[A-D][\)\.]\s*/, '');
+
+        var ans = qEl.dataset.answer || '';
+        var ansCode = 'A';
+        if (ans.startsWith('B') || ans === opts[1]) ansCode = 'B';
+        else if (ans.startsWith('C') || ans === opts[2]) ansCode = 'C';
+        else if (ans.startsWith('D') || ans === opts[3]) ansCode = 'D';
+        $('#modal-correct-ans').value = ansCode;
+    } else {
+        mcqBox.style.display = 'none';
+    }
+
+    var modal = $('#replace-modal');
+    if (modal) modal.classList.add('open');
+}
+
+function closeReplaceModal() {
+    var modal = $('#replace-modal');
+    if (modal) modal.classList.remove('open');
+}
+
+async function submitReplaceQuestion() {
+    var sIdx = parseInt($('#modal-sidx').value);
+    var qIdx = parseInt($('#modal-qidx').value);
+    var qType = $('#modal-qtype').value;
+    var text = ($('#modal-qtext').value || '').trim();
+    var diff = $('#modal-difficulty').value;
+    var bloom = $('#modal-bloom').value;
+    var alsoSave = $('#modal-also-save').checked;
+    var statusEl = $('#modal-status');
+    var submitBtn = $('#modal-submit-btn');
+
+    if (!text) {
+        if (statusEl) statusEl.innerHTML = '<div class="alert alert-error">Question text cannot be empty.</div>';
+        return;
+    }
+
+    var payload = {
+        section_idx: sIdx,
+        question_idx: qIdx,
+        question_text: text,
+        difficulty: diff,
+        bloom_level: bloom,
+        also_save_to_bank: alsoSave
+    };
+
+    if (qType === 'MCQ') {
+        var optA = ($('#modal-opt-a').value || '').trim();
+        var optB = ($('#modal-opt-b').value || '').trim();
+        var optC = ($('#modal-opt-c').value || '').trim();
+        var optD = ($('#modal-opt-d').value || '').trim();
+        if (!optA || !optB || !optC || !optD) {
+            if (statusEl) statusEl.innerHTML = '<div class="alert alert-error">All 4 MCQ options are required.</div>';
+            return;
+        }
+        payload.options = [optA, optB, optC, optD];
+        payload.correct_answer = $('#modal-correct-ans').value;
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Saving…';
+    if (statusEl) statusEl.innerHTML = '';
+
+    try {
+        var resp = await fetch('/review/replace-question', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': getCsrfToken()
+            },
+            body: JSON.stringify(payload)
+        });
+        var data = await resp.json();
+        if (resp.ok) {
+            closeReplaceModal();
+            showAlert('✅ ' + (data.message || 'Question replaced successfully!'), data.warning ? 'warning' : 'success');
+            setTimeout(function() { window.location.reload(); }, 900);
+        } else {
+            if (statusEl) statusEl.innerHTML = '<div class="alert alert-error">❌ ' + _esc(data.error || 'Failed to replace question.') + '</div>';
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Save Replacement';
+        }
+    } catch (e) {
+        if (statusEl) statusEl.innerHTML = '<div class="alert alert-error">Network error: ' + _esc(e.message) + '</div>';
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Save Replacement';
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  SAVED PAPERS ACTIONS
+// ═══════════════════════════════════════════════════════════════════════════════
+async function savePaperToArchive(btn) {
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Saving…';
+    }
+    try {
+        var resp = await fetch('/review/save-paper', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': getCsrfToken()
+            },
+            body: JSON.stringify({})
+        });
+        var data = await resp.json();
+        if (resp.ok) {
+            showAlert('✅ ' + (data.message || 'Paper successfully saved!'), 'success');
+            if (btn) {
+                btn.textContent = '✓ Saved to Archive';
+                btn.classList.remove('btn-secondary');
+                btn.classList.add('btn-success');
+            }
+        } else {
+            showAlert('❌ ' + (data.error || 'Failed to save paper.'), 'error');
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = '💾 Save Paper';
+            }
+        }
+    } catch (e) {
+        showAlert('Network error: ' + e.message, 'error');
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = '💾 Save Paper';
+        }
+    }
+}
+
+async function deleteSavedPaper(paperId, btn) {
+    if (!confirm('Are you sure you want to delete this saved paper? This cannot be undone.')) {
+        return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+        var resp = await fetch('/saved-papers/' + paperId + '/delete', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': getCsrfToken()
+            },
+            body: JSON.stringify({})
+        });
+        var data = await resp.json();
+        if (resp.ok) {
+            showAlert('✅ ' + (data.message || 'Paper deleted.'), 'success');
+            setTimeout(function() { window.location.reload(); }, 600);
+        } else {
+            showAlert('❌ ' + (data.error || 'Failed to delete paper.'), 'error');
+            if (btn) btn.disabled = false;
+        }
+    } catch (e) {
+        showAlert('Network error: ' + e.message, 'error');
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function loadSavedPaperIntoSession(paperId, btn) {
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Opening…';
+    }
+    try {
+        var resp = await fetch('/saved-papers/' + paperId + '/load', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': getCsrfToken()
+            },
+            body: JSON.stringify({})
+        });
+        var data = await resp.json();
+        if (resp.ok && data.redirect) {
+            window.location.href = data.redirect;
+        } else {
+            showAlert('❌ ' + (data.error || 'Failed to open paper.'), 'error');
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = '📋 Open in Review';
+            }
+        }
+    } catch (e) {
+        showAlert('Network error: ' + e.message, 'error');
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = '📋 Open in Review';
+        }
+    }
+}
+
+

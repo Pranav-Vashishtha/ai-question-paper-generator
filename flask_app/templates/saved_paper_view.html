@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} — Saved Paper{% endblock %}
+
+{% block content %}
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;margin-bottom:1rem;">
+  <div>
+    <h1>{{ title | e }}</h1>
+    <p style="color:var(--text-muted);margin:0">
+      Saved on {{ created_at.strftime('%Y-%m-%d %H:%M') if created_at else '—' }} · Subject: <strong>{{ subject | e }}</strong>
+    </p>
+  </div>
+  <div class="btn-group">
+    <a href="{{ url_for('saved_papers.download_saved_paper', paper_id=paper_id, fmt='pdf') }}" class="btn btn-primary btn-sm">Download PDF</a>
+    <a href="{{ url_for('saved_papers.download_saved_paper', paper_id=paper_id, fmt='docx') }}" class="btn btn-secondary btn-sm">Download DOCX</a>
+    <a href="{{ url_for('saved_papers.download_saved_paper', paper_id=paper_id, fmt='json') }}" class="btn btn-secondary btn-sm">Download JSON</a>
+    <button type="button" class="btn btn-sm btn-secondary" onclick="loadSavedPaperIntoSession({{ paper_id }}, this)">📋 Open in Review</button>
+    <a href="{{ url_for('saved_papers.list_papers') }}" class="btn btn-secondary btn-sm">↩ Back to Saved Papers</a>
+  </div>
+</div>
+
+{% if fallback_used %}
+<div class="alert alert-warning">⚠ This paper used local fallback generation.</div>
+{% endif %}
+
+<!-- ── Paper Header Details ──────────────────────────────────────────────── -->
+<div class="card paper-header">
+  <h2>{{ paper.get('title', title) | e }}</h2>
+  <dl class="paper-meta">
+    {% for field, label in [
+      ('institution','Institution'), ('exam_name','Exam Name'),
+      ('academic_session','Session'), ('subject','Subject'),
+      ('course_code','Course Code'), ('semester','Semester'),
+      ('exam_date','Date'), ('duration','Duration')
+    ] %}
+      {% if paper.get(field) %}
+      <dt>{{ label }}</dt><dd>{{ paper[field] | e }}</dd>
+      {% endif %}
+    {% endfor %}
+    <dt>Maximum Marks</dt><dd><strong>{{ paper.get('total_marks', 0) }}</strong></dd>
+    <dt>Questions</dt>
+    <dd>{{ paper.get('displayed_question_count', paper.get('question_count', 0)) }} displayed / {{ paper.get('required_question_count', paper.get('question_count', 0)) }} required</dd>
+  </dl>
+
+  {% if paper.get('instructions') %}
+  <div style="margin-top:.75rem">
+    <strong>Instructions:</strong>
+    <ul style="padding-left:1.2rem;margin-top:.3rem">
+      {% for inst in paper.instructions %}
+      <li style="font-size:.875rem;color:var(--text-muted)">{{ inst | e }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+</div>
+
+<!-- ── Sections and Questions ────────────────────────────────────────────── -->
+{% for section in paper.get('sections', []) %}
+<div class="paper-section">
+  <div class="paper-section-title">{{ section.get('title', 'Section') | e }}</div>
+  {% for q in section.get('questions', []) %}
+  {% if q.get('is_alternative') %}
+  <div class="or-divider">— OR —</div>
+  {% endif %}
+  <div class="question">
+    <div class="question-header">
+      <span class="q-num">Q{{ q.get('question_number', loop.index) }}.</span>
+      <span class="q-text">
+        {{ q.get('question_text', '') | e }}
+        {% if q.get('source') == 'user' %}
+        <span class="badge badge-user" style="font-size:0.72rem;margin-left:0.4rem;vertical-align:middle;">source: user</span>
+        {% endif %}
+      </span>
+    </div>
+    {% if q.get('options') %}
+    <ul class="q-options">
+      {% for opt in q.options %}<li>{{ opt | e }}</li>{% endfor %}
+    </ul>
+    {% endif %}
+    <div class="q-footer">
+      <div class="q-marks">
+        <strong>{{ q.get('marks', 1) }} mark{{ 's' if q.get('marks') != 1 else '' }}</strong>
+        {% if q.get('topic') %} · <span style="color:var(--text-muted)">Topic: {{ q.get('topic') | e }}</span>{% endif %}
+        {% if q.get('difficulty') %} · <span style="color:var(--text-muted)">{{ q.get('difficulty') | e }}</span>{% endif %}
+        {% if q.get('bloom_level') %} · <span style="color:var(--text-muted)">{{ q.get('bloom_level') | e }}</span>{% endif %}
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endfor %}
+
+<div style="font-weight:700;text-align:right;padding:.5rem 0;border-top:1px solid var(--border)">
+  Total Marks: {{ paper.get('total_marks', 0) }}
+</div>
+
+<div class="nav-links">
+  <a href="{{ url_for('saved_papers.list_papers') }}" class="btn btn-secondary">↩ All Saved Papers</a>
+  <a href="{{ url_for('generation.review_page') }}" class="btn btn-secondary">📋 Current Review</a>
+</div>
+{% endblock %}
+

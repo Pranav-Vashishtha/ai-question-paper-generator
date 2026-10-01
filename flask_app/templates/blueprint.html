@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+{% block title %}Blueprint Designer{% endblock %}
+
+{% block content %}
+<h1>📐 Blueprint Designer</h1>
+<p>Configure the examination pattern. Click <strong>Validate Blueprint</strong> when done — no page reload required.</p>
+<hr>
+
+{% if units %}
+<div class="alert alert-info" style="margin-bottom: 1.25rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+  <div>
+    <strong>Selected Units ({{ units|length }}{% if total_syllabus_units %} of {{ total_syllabus_units }}{% endif %}):</strong>
+    <span>{% for u in units %}{{ u | e }}{% if not loop.last %}, {% endif %}{% endfor %}</span>
+  </div>
+  <a href="{{ url_for('syllabus.upload_preview') }}" class="btn btn-secondary btn-sm" style="font-size: 0.8rem; padding: 0.3rem 0.6rem;">✎ Change Units</a>
+</div>
+{% endif %}
+
+{# Inline data for JS — section count management ────────────────────────────── #}
+{% block scripts %}
+<script>
+var _initialSections    = {{ (blueprint_draft.get('sections', []) or []) | tojson }};
+var _defaultSectionCount = {{ [blueprint_draft.get('sections', []) | length, units | length, 1] | max }};
+</script>
+{% endblock %}
+
+<form id="blueprint-form">
+
+  <!-- ── Examination details ───────────────────────────────────────────── -->
+  <div class="card">
+    <div class="card-title">🏫 Examination Details</div>
+    <div class="row-2">
+      <div class="form-group"><label>Institution / University</label>
+        <input type="text" name="institution" value="{{ blueprint_draft.get('institution','') }}"></div>
+      <div class="form-group"><label>Exam Name</label>
+        <input type="text" name="exam_name" value="{{ blueprint_draft.get('exam_name','') }}"></div>
+    </div>
+    <div class="row-2">
+      <div class="form-group"><label>Academic Session</label>
+        <input type="text" name="academic_session" value="{{ blueprint_draft.get('academic_session','') }}"></div>
+      <div class="form-group"><label>Subject</label>
+        <input type="text" name="subject" value="{{ blueprint_draft.get('subject', syllabus.subject or '') }}"></div>
+    </div>
+    <div class="row-2">
+      <div class="form-group"><label>Course Code</label>
+        <input type="text" name="course_code" value="{{ blueprint_draft.get('course_code','') }}"></div>
+      <div class="form-group"><label>Semester</label>
+        <input type="text" name="semester" value="{{ blueprint_draft.get('semester','') }}"></div>
+    </div>
+    <div class="row-3">
+      <div class="form-group"><label>Exam Date</label>
+        <input type="text" name="exam_date" placeholder="e.g. 2025-12-01" value="{{ blueprint_draft.get('exam_date','') }}"></div>
+      <div class="form-group"><label>Duration</label>
+        <input type="text" name="duration" placeholder="e.g. 3 hours" value="{{ blueprint_draft.get('duration','') }}"></div>
+      <div class="form-group"><label>Target Total Marks</label>
+        <input type="number" name="total_marks" min="1" max="100000" value="{{ blueprint_draft.get('total_marks',100) }}"></div>
+    </div>
+    <div class="form-group"><label>Paper Instructions <small>(one per line)</small></label>
+      <textarea name="instructions" rows="3">{{ (blueprint_draft.get('instructions', []) or []) | join('\n') }}</textarea>
+    </div>
+  </div>
+
+  <!-- ── Optional distributions ──────────────────────────────────────── -->
+  <div class="card">
+    <div class="card-title">⚙️ Optional Distribution Settings</div>
+
+    <label class="inline" style="margin-bottom:.75rem">
+      <input type="checkbox" id="configure_difficulty"
+        {% if blueprint_draft.get('difficulty_distribution') %}checked{% endif %}
+        onchange="toggleOptional('configure_difficulty','block_configure_difficulty')">
+      Configure mixed-difficulty percentages
+    </label>
+    <div id="block_configure_difficulty" class="optional-block">
+      <div class="row-3">
+        {% for d in ['EASY','MEDIUM','HARD'] %}
+        <div class="form-group"><label>{{ d | title }} %</label>
+          <input type="number" name="diff_{{ d }}" min="0" max="100"
+            value="{{ blueprint_draft.get('difficulty_distribution', {}).get(d, 33) }}"></div>
+        {% endfor %}
+      </div>
+    </div>
+
+    <label class="inline" style="margin-bottom:.75rem;display:block">
+      <input type="checkbox" id="configure_bloom"
+        {% if blueprint_draft.get('bloom_distribution') %}checked{% endif %}
+        onchange="toggleOptional('configure_bloom','block_configure_bloom')">
+      Configure mixed-Bloom percentages
+    </label>
+    <div id="block_configure_bloom" class="optional-block">
+      <div class="row-auto">
+        {% for b in ['REMEMBER','UNDERSTAND','APPLY','ANALYZE','EVALUATE','CREATE'] %}
+        <div class="form-group"><label>{{ b | title }} %</label>
+          <input type="number" name="bloom_{{ b }}" min="0" max="100"
+            value="{{ blueprint_draft.get('bloom_distribution', {}).get(b, 16) }}"></div>
+        {% endfor %}
+      </div>
+    </div>
+
+    {% if units %}
+    <label class="inline" style="margin-bottom:.75rem;display:block">
+      <input type="checkbox" id="configure_units"
+        {% if blueprint_draft.get('unit_weightage') %}checked{% endif %}
+        onchange="toggleOptional('configure_units','block_configure_units')">
+      Configure unit weights
+    </label>
+    <div id="block_configure_units" class="optional-block">
+      <div class="row-auto">
+        {% for u in units %}
+        <div class="form-group"><label>{{ u }} %</label>
+          <input type="number" data-unit="{{ u }}" min="0" max="100"
+            value="{{ blueprint_draft.get('unit_weightage', {}).get(u, (100 // units|length)) }}"></div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+
+    {% if topics %}
+    <label class="inline" style="display:block">
+      <input type="checkbox" id="configure_topics"
+        {% if blueprint_draft.get('topic_weightage') %}checked{% endif %}
+        onchange="toggleOptional('configure_topics','block_configure_topics')">
+      Configure topic weights
+    </label>
+    <div id="block_configure_topics" class="optional-block">
+      <div class="row-auto">
+        {% for t in topics %}
+        <div class="form-group"><label>{{ t[:30] }}{% if t|length > 30 %}…{% endif %}</label>
+          <input type="number" data-topic="{{ t }}" min="0" max="100"
+            value="{{ blueprint_draft.get('topic_weightage', {}).get(t, (100 // topics|length)) }}"></div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+
+  <!-- ── Section configuration ─────────────────────────────────────────── -->
+  <div class="card">
+    <div class="card-title" style="display:flex;align-items:center;gap:1rem">
+      📋 Section Configuration
+      <div class="form-group" style="margin:0;display:flex;align-items:center;gap:.5rem">
+        <label style="text-transform:none;font-size:.85rem;color:var(--text-muted);margin:0">Sections:</label>
+        <input type="number" id="section-count" min="1" max="30"
+          value="{{ [blueprint_draft.get('sections', []) | length, units | length, 1] | max }}"
+          style="width:70px" oninput="syncSectionCount()">
+      </div>
+    </div>
+    <div id="sections-container">
+      {# JS renders all section rows from _initialSections on DOMContentLoaded #}
+    </div>
+  </div>
+
+  <div class="btn-group">
+    <button type="button" id="validate-btn" class="btn btn-primary" onclick="validateBlueprint()">Validate Blueprint</button>
+    <a href="{{ url_for('syllabus.upload_preview') }}" class="btn btn-secondary">↩ Back to Syllabus</a>
+  </div>
+</form>
+
+<!-- ── Validation result (JS populates) ─────────────────────────────────── -->
+<div id="blueprint-result" style="margin-top:1.5rem"></div>
+{% endblock %}

@@ -1,0 +1,7 @@
+Validate the question against the blueprint constraints. Check clarity, answerability, mark alignment, difficulty, Bloom taxonomy, and ambiguity. Return only a concise approval or rejection verdict with the main reasons.
+
+Question: {question_text}
+Type: {question_type}
+Marks: {marks}
+Difficulty: {difficulty}
+Bloom: {bloom_level}

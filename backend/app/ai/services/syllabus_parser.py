@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from backend.app.schemas import SyllabusParseResult, SyllabusUnit
+
+
+NON_CONTENT_HEADER_PATTERN = re.compile(
+    r"^(?:\d+[\.\)]|[ivxlcdm]+[\.\)])?\s*(?:"
+    r"course\s+outcomes?|"
+    r"program\s+outcomes?|"
+    r"assessment\s+pattern|"
+    r"evaluation\s+scheme|"
+    r"examination\s+scheme|"
+    r"scheme\s+of\s+examination|"
+    r"distribution\s+of\s+(?:theory\s+)?marks|"
+    r"suggested\s+practicals?(?:\s+list)?|"
+    r"practical(?:\s+list)?|"
+    r"practicals?|"
+    r"laboratory\s+(?:work|experiments?)|"
+    r"lab\s+(?:experiments?|work|test)|"
+    r"references?|"
+    r"reference\s+books?|"
+    r"text\s+books?|textbooks?|"
+    r"suggested\s+reading(?:\s+material)?|"
+    r"assignments?|"
+    r"project(?:\s+work)?|"
+    r"prerequisites?"
+    r")\b",
+    re.I,
+)
+
+
+def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    parsed_units: list[dict[str, object]] = []
+    topics: list[str] = []
+    subtopics: list[str] = []
+    learning_objectives: list[str] = []
+    unassigned_topics: list[str] = []
+    current_unit: dict[str, object] | None = None
+    detected_subject: str = ""
+    current_section: str = "unit"
+
+    for line in lines:
+        unit_match = re.match(
+            r"^(unit|module|chapter|part)\s+(\d+|[ivxlcdm]+)\s*[:.\-]?\s*(.*)$",
+            line,
+            flags=re.I,
+        )
+        if unit_match:
+            kind, number, title = unit_match.groups()
+            unit_name = title.strip() or f"{kind.title()} {number}"
+            current_unit = {"name": unit_name, "description": [], "topics": []}
+            parsed_units.append(current_unit)
+            current_section = "unit"
+            continue
+
+        if NON_CONTENT_HEADER_PATTERN.match(line):
+            current_section = "ignore"
+            continue
+
+        subject_match = re.match(
+            r"^(?:subject|course(?:\s+name)?|title)\s*[:\-]\s*(.+)$",
+            line,
+            flags=re.I,
+        )
+        if subject_match:
+            if not detected_subject:
+                detected_subject = subject_match.group(1).strip()
+            continue
+
+        objectives_header = re.match(
+            r"^(?:learning\s+objectives?|objectives?|learning\s+outcomes?)\s*[:\-]?\s*(.*)$",
+            line,
+            flags=re.I,
+        )
+        if objectives_header:
+            current_section = "objectives"
+            val = objectives_header.group(1).strip()
+            if val:
+                learning_objectives.append(val)
+            continue
+
+        label_match = re.match(
+            r"^(topics?|subtopics?)\s*[:\-]\s*(.*)$",
+            line,
+            flags=re.I,
+        )
+        if label_match:
+            label, value = label_match.groups()
+            value = value.strip()
+            if not value:
+                current_section = "topics"
+                continue
+            normalized_label = label.lower()
+            if normalized_label.startswith("topic"):
+                topics.append(value)
+                if current_unit is not None:
+                    current_unit["topics"].append(value)
+                else:
+                    unassigned_topics.append(value)
+            else:
+                subtopics.append(value)
+                if current_unit is not None:
+                    current_unit["topics"].append(value)
+            continue
+
+        # Treat any non-unit heading ending with ":" as ignore mode
+        if line.endswith(":") and len(line) < 120 and not line.startswith(("-", "*", "•")):
+            current_section = "ignore"
+            continue
+
+        # Skip all content lines while inside an ignored section until next unit header resumes normal parsing
+        if current_section == "ignore":
+            continue
+
+        bullet_match = re.match(r"^(?:[-*•]|\d+[.)])\s+(.+)$", line)
+        if bullet_match:
+            value = bullet_match.group(1).strip()
+            if current_section == "objectives":
+                learning_objectives.append(value)
+            else:
+                topics.append(value)
+                if current_unit is not None:
+                    current_unit["topics"].append(value)
+                else:
+                    unassigned_topics.append(value)
+            continue
+
+        if current_unit is None:
+            if not detected_subject and not subject and len(line) < 100:
+                detected_subject = line
+        else:
+            if current_section == "objectives":
+                learning_objectives.append(line)
+            else:
+                current_unit["description"].append(line)
+
+    final_subject = subject.strip() or detected_subject.strip()
+
+    if not parsed_units:
+        fallback_topics = unassigned_topics or topics
+        parsed_units.append({
+            "name": final_subject or "Syllabus",
+            "description": [],
+            "topics": list(dict.fromkeys(fallback_topics)),
+        })
+    elif unassigned_topics:
+        first_unit_topics = parsed_units[0]["topics"]
+        first_unit_topics.extend(topic for topic in unassigned_topics if topic not in first_unit_topics)
+
+    for unit in parsed_units:
+        for topic in unit["topics"]:
+            if topic not in topics:
+                topics.append(topic)
+
+    units = [
+        SyllabusUnit(
+            name=str(unit["name"]),
+            description=" ".join(unit["description"]).strip(),
+            topics=list(dict.fromkeys(unit["topics"])),
+        )
+        for unit in parsed_units
+    ]
+
+    return SyllabusParseResult(
+        subject=final_subject,
+        units=units,
+        topics=list(dict.fromkeys(topics)),
+        subtopics=list(dict.fromkeys(subtopics)),
+        learning_objectives=list(dict.fromkeys(learning_objectives)),
+        raw_text=text,
+    )
+
+
+def parse_document(path: str | Path) -> SyllabusParseResult:
+    file_path = Path(path)
+    text = file_path.read_text(encoding="utf-8") if file_path.suffix.lower() in {".txt"} else ""
+    if file_path.suffix.lower() == ".pdf":
+        try:
+            from pypdf import PdfReader
+
+            reader = PdfReader(str(file_path))
+            text = "\n".join(page.extract_text() or "" for page in reader.pages)
+        except Exception:
+            text = ""
+    elif file_path.suffix.lower() == ".docx":
+        try:
+            from docx import Document
+
+            doc = Document(str(file_path))
+            text = "\n".join(paragraph.text for paragraph in doc.paragraphs)
+        except Exception:
+            text = ""
+
+    return parse_syllabus_text(text, subject=file_path.stem.replace("_", " ").title())

@@ -1,0 +1,223 @@
+{% extends "base.html" %}
+{% block title %}Generated Paper Review{% endblock %}
+
+{% block content %}
+<h1>📋 Generated Paper Review</h1>
+
+{% if not blueprint %}
+  <div class="alert alert-info">Configure and validate a blueprint before generating a paper.</div>
+  <div class="nav-links">
+    <a href="{{ url_for('syllabus.upload_form') }}" class="btn btn-secondary">Upload Syllabus</a>
+    <a href="{{ url_for('blueprint.blueprint_form') }}" class="btn btn-primary">Blueprint Designer ➔</a>
+  </div>
+{% elif not syllabus %}
+  <div class="alert alert-info">Parse a syllabus before generating a paper.</div>
+  <a href="{{ url_for('syllabus.upload_form') }}" class="btn btn-primary">Upload Syllabus ➔</a>
+{% else %}
+
+  {% if fallback_used %}
+  <div class="alert alert-warning">⚠ One or more questions used local fallback generation — the LLM provider was unavailable. Check server logs.</div>
+  {% endif %}
+
+  <!-- ── Generate button ──────────────────────────────────────────────── -->
+  <div class="card">
+    <div class="card-title">Generate Paper</div>
+    <p style="margin-bottom:1rem">
+      Blueprint: <strong>{{ blueprint.get('subject','?') }}</strong> ·
+      {{ blueprint.get('sections', []) | length }} section(s) ·
+      {{ blueprint.get('total_marks', '?') }} marks
+    </p>
+    <button type="button" id="generate-btn" class="btn btn-primary" onclick="generatePaper()">
+      Generate, Validate &amp; Assemble Paper
+    </button>
+    <div id="generate-status" style="margin-top:.75rem"></div>
+  </div>
+
+  {% if paper %}
+  <hr>
+
+  <!-- ── Paper header ─────────────────────────────────────────────────── -->
+  <div class="card paper-header">
+    <h2>{{ paper.title }}</h2>
+    <dl class="paper-meta">
+      {% for field, label in [
+        ('institution','Institution'), ('exam_name','Exam Name'),
+        ('academic_session','Session'), ('subject','Subject'),
+        ('course_code','Course Code'), ('semester','Semester'),
+        ('exam_date','Date'), ('duration','Duration')
+      ] %}
+        {% if paper.get(field) %}
+        <dt>{{ label }}</dt><dd>{{ paper[field] }}</dd>
+        {% endif %}
+      {% endfor %}
+      <dt>Maximum Marks</dt><dd><strong>{{ paper.total_marks }}</strong></dd>
+      <dt>Questions</dt>
+      <dd>{{ paper.displayed_question_count }} displayed / {{ paper.required_question_count }} required</dd>
+    </dl>
+
+    {% if paper.instructions %}
+    <div style="margin-top:.75rem">
+      <strong>Instructions:</strong>
+      <ul style="padding-left:1.2rem;margin-top:.3rem">
+        {% for inst in paper.instructions %}
+        <li style="font-size:.875rem;color:var(--text-muted)">{{ inst }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+  </div>
+
+  <!-- ── Sections and questions ─────────────────────────────────────────── -->
+  <!-- ── Sections and questions ─────────────────────────────────────────── -->
+  {% for section in paper.sections %}
+  {% set s_idx = loop.index0 %}
+  <div class="paper-section">
+    <div class="paper-section-title">{{ section.title }}</div>
+    {% for q in section.questions %}
+    {% set q_idx = loop.index0 %}
+    {% if q.is_alternative %}
+    <div class="or-divider">— OR —</div>
+    {% endif %}
+    <div class="question" id="q_{{ s_idx }}_{{ q_idx }}"
+         data-sidx="{{ s_idx }}"
+         data-qidx="{{ q_idx }}"
+         data-stitle="{{ section.title | e }}"
+         data-qnum="{{ q.question_number }}"
+         data-qtype="{{ q.question_type | e }}"
+         data-marks="{{ q.marks }}"
+         data-unit="{{ q.unit | default('', true) | e }}"
+         data-topic="{{ q.topic | default('', true) | e }}"
+         data-difficulty="{{ q.difficulty | default('MEDIUM', true) | e }}"
+         data-bloom="{{ q.bloom_level | default('UNDERSTAND', true) | e }}"
+         data-source="{{ q.source | default('generated', true) | e }}"
+         data-text="{{ q.question_text | e }}"
+         data-options="{{ (q.options or []) | tojson | forceescape }}"
+         data-answer="{{ q.correct_answer | default('', true) | e }}">
+      <div class="question-header">
+        <span class="q-num">Q{{ q.question_number }}.</span>
+        <span class="q-text">
+          {{ q.question_text }}
+          {% if q.source == 'user' %}
+          <span class="badge badge-user" style="font-size:0.72rem;margin-left:0.4rem;vertical-align:middle;">source: user</span>
+          {% endif %}
+        </span>
+      </div>
+      {% if q.options %}
+      <ul class="q-options">
+        {% for opt in q.options %}<li>{{ opt }}</li>{% endfor %}
+      </ul>
+      {% endif %}
+      <div class="q-footer">
+        <div class="q-marks">
+          <strong>{{ q.marks }} mark{{ 's' if q.marks != 1 else '' }}</strong>
+          {% if q.topic %} · <span style="color:var(--text-muted)">Topic: {{ q.topic }}</span>{% endif %}
+          {% if q.difficulty %} · <span style="color:var(--text-muted)">{{ q.difficulty }}</span>{% endif %}
+          {% if q.bloom_level %} · <span style="color:var(--text-muted)">{{ q.bloom_level }}</span>{% endif %}
+        </div>
+        <div class="q-actions">
+          <button type="button" class="btn btn-sm btn-secondary" onclick="openReplaceModal({{ s_idx }}, {{ q_idx }})">✏ Edit / Replace</button>
+          <button type="button" class="btn btn-sm btn-secondary" onclick="saveQuestionToBank({{ s_idx }}, {{ q_idx }}, this)">💾 Save to Bank</button>
+        </div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endfor %}
+
+  <div style="font-weight:700;text-align:right;padding:.5rem 0;border-top:1px solid var(--border)">
+    Total Marks: {{ paper.total_marks }}
+  </div>
+
+  <div class="nav-links">
+    <a href="{{ url_for('export.export_page') }}" class="btn btn-primary">Export &amp; Download ➔</a>
+    <button type="button" id="save-paper-btn" class="btn btn-secondary" onclick="savePaperToArchive(this)">💾 Save Paper</button>
+    <a href="{{ url_for('saved_papers.list_papers') }}" class="btn btn-secondary">📁 Saved Papers</a>
+    <a href="{{ url_for('blueprint.blueprint_form') }}" class="btn btn-secondary">↩ Blueprint</a>
+  </div>
+
+  <!-- ── Replace Question Modal ─────────────────────────────────────────── -->
+  <div class="modal-overlay" id="replace-modal" onclick="if(event.target===this)closeReplaceModal()">
+    <div class="modal-box">
+      <div class="modal-header">
+        <div class="modal-title" id="replace-modal-title">✏ Replace Question</div>
+        <button type="button" class="modal-close" onclick="closeReplaceModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="locked-tags">
+          <span class="locked-tag">Section: <strong id="modal-lock-section">—</strong></span>
+          <span class="locked-tag">Type: <strong id="modal-lock-type">—</strong> (locked)</span>
+          <span class="locked-tag">Marks: <strong id="modal-lock-marks">—</strong> (locked)</span>
+          <span class="locked-tag">Unit/Topic: <strong id="modal-lock-topic">—</strong> (locked)</span>
+        </div>
+
+        <input type="hidden" id="modal-sidx">
+        <input type="hidden" id="modal-qidx">
+        <input type="hidden" id="modal-qtype">
+
+        <div class="form-group">
+          <label for="modal-qtext">Question Text *</label>
+          <textarea id="modal-qtext" rows="3" style="width:100%;resize:vertical;padding:0.6rem;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;font-family:inherit;font-size:0.9rem;" placeholder="Enter question text..."></textarea>
+        </div>
+
+        <div id="modal-mcq-options" style="display:none;margin-top:0.75rem;">
+          <label>MCQ Options (4 required) *</label>
+          <div style="display:flex;flex-direction:column;gap:0.4rem;margin-bottom:0.75rem;">
+            <input type="text" id="modal-opt-a" placeholder="Option A" style="width:100%;">
+            <input type="text" id="modal-opt-b" placeholder="Option B" style="width:100%;">
+            <input type="text" id="modal-opt-c" placeholder="Option C" style="width:100%;">
+            <input type="text" id="modal-opt-d" placeholder="Option D" style="width:100%;">
+          </div>
+          <div class="form-group">
+            <label for="modal-correct-ans">Correct Answer *</label>
+            <select id="modal-correct-ans" style="width:100%;">
+              <option value="A">Option A</option>
+              <option value="B">Option B</option>
+              <option value="C">Option C</option>
+              <option value="D">Option D</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="row-2" style="display:flex;gap:1rem;margin-top:0.75rem;">
+          <div class="form-group" style="flex:1;">
+            <label for="modal-difficulty">Difficulty</label>
+            <select id="modal-difficulty" style="width:100%;">
+              <option value="EASY">Easy</option>
+              <option value="MEDIUM">Medium</option>
+              <option value="HARD">Hard</option>
+            </select>
+          </div>
+          <div class="form-group" style="flex:1;">
+            <label for="modal-bloom">Bloom Level</label>
+            <select id="modal-bloom" style="width:100%;">
+              <option value="REMEMBER">Remember</option>
+              <option value="UNDERSTAND">Understand</option>
+              <option value="APPLY">Apply</option>
+              <option value="ANALYZE">Analyze</option>
+              <option value="EVALUATE">Evaluate</option>
+              <option value="CREATE">Create</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-top:0.75rem;">
+          <label class="inline">
+            <input type="checkbox" id="modal-also-save"> Also save this replacement to my Question Bank
+          </label>
+        </div>
+
+        <div id="modal-status" style="margin-top:0.75rem;"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeReplaceModal()">Cancel</button>
+        <button type="button" id="modal-submit-btn" class="btn btn-primary" onclick="submitReplaceQuestion()">Save Replacement</button>
+      </div>
+    </div>
+  </div>
+
+  {% else %}
+  <div class="alert alert-info">The assembled paper will appear here after generation.</div>
+  {% endif %}
+
+{% endif %}
+{% endblock %}

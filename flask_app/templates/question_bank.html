@@ -1,0 +1,226 @@
+{% extends "base.html" %}
+{% block title %}Question Bank{% endblock %}
+
+{% block content %}
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem">
+  <div>
+    <h1>📚 Question Bank</h1>
+    <p style="color:var(--text-muted);margin:0">Browse, search, import, and manage questions stored in your question bank.</p>
+  </div>
+  <div class="btn-group">
+    <button type="button" class="btn btn-secondary btn-sm" onclick="togglePanel('import-panel')">📁 Import CSV</button>
+    <button type="button" class="btn btn-primary btn-sm" onclick="togglePanel('add-panel')">➕ Add Question</button>
+  </div>
+</div>
+<hr>
+
+<!-- ── CSV Import Panel ──────────────────────────────────────────────────────── -->
+<div id="import-panel" class="card" style="display:none;background:var(--bg-card);border:1px dashed var(--primary);margin-bottom:1.5rem">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.75rem">
+    <div class="card-title" style="margin:0">📥 Import Questions from CSV</div>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="togglePanel('import-panel')">✕ Close</button>
+  </div>
+  <p style="font-size:.85rem;color:var(--text-muted);margin-bottom:.75rem">
+    Upload a <code>.csv</code> file (max 1 MB, up to 1,000 rows). Columns supported:
+    <code>question_text</code>, <code>marks</code>, <code>question_type</code>, <code>subject</code>, <code>topic</code>, <code>unit</code>, <code>difficulty</code>, <code>bloom_level</code>, <code>options</code> (for MCQ, pipe-separated like <code>A|B|C|D</code>), <code>correct_answer</code>, <code>explanation</code>.
+  </p>
+  <form action="{{ url_for('questions.import_csv') }}" method="POST" enctype="multipart/form-data" class="row-2" style="align-items:flex-end;gap:1rem">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="form-group" style="margin:0;flex:1">
+      <label for="csv-file">Choose CSV File</label>
+      <input type="file" id="csv-file" name="file" accept=".csv" required>
+    </div>
+    <div class="form-group" style="margin:0">
+      <button type="submit" class="btn btn-primary">Upload &amp; Import</button>
+    </div>
+  </form>
+</div>
+
+<!-- ── Add Question Panel ────────────────────────────────────────────────────── -->
+<div id="add-panel" class="card" style="display:none;margin-bottom:1.5rem">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.75rem">
+    <div class="card-title" style="margin:0">➕ Add New Question</div>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="togglePanel('add-panel')">✕ Close</button>
+  </div>
+  <form action="{{ url_for('questions.add_question') }}" method="POST">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="form-group">
+      <label for="q-text">Question Text <span style="color:var(--error)">*</span></label>
+      <textarea id="q-text" name="question_text" rows="2" required placeholder="Enter the complete question text…"></textarea>
+    </div>
+    <div class="row-3" style="gap:1rem">
+      <div class="form-group">
+        <label for="q-type">Question Type</label>
+        <select id="q-type" name="question_type" onchange="toggleMcqFields(this.value)">
+          <option value="SHORT_ANSWER">Short Answer</option>
+          <option value="MCQ">Multiple Choice (MCQ)</option>
+          <option value="LONG_ANSWER">Long Answer</option>
+          <option value="VERY_SHORT_ANSWER">Very Short Answer</option>
+          <option value="DESCRIPTIVE">Descriptive</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="q-marks">Marks <span style="color:var(--error)">*</span></label>
+        <input type="number" id="q-marks" name="marks" min="1" value="5" required>
+      </div>
+      <div class="form-group">
+        <label for="q-subject">Subject</label>
+        <input type="text" id="q-subject" name="subject" placeholder="e.g. Operating Systems">
+      </div>
+    </div>
+    <div class="row-2" style="gap:1rem">
+      <div class="form-group">
+        <label for="q-unit">Unit / Module</label>
+        <input type="text" id="q-unit" name="unit" placeholder="e.g. Unit 1: Process Management">
+      </div>
+      <div class="form-group">
+        <label for="q-topic">Topic</label>
+        <input type="text" id="q-topic" name="topic" placeholder="e.g. Scheduling Algorithms">
+      </div>
+    </div>
+    <div class="row-2" style="gap:1rem">
+      <div class="form-group">
+        <label for="q-diff">Difficulty</label>
+        <select id="q-diff" name="difficulty">
+          <option value="EASY">Easy</option>
+          <option value="MEDIUM" selected>Medium</option>
+          <option value="HARD">Hard</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="q-bloom">Bloom Level</label>
+        <select id="q-bloom" name="bloom_level">
+          <option value="REMEMBER">Remember</option>
+          <option value="UNDERSTAND" selected>Understand</option>
+          <option value="APPLY">Apply</option>
+          <option value="ANALYZE">Analyze</option>
+          <option value="EVALUATE">Evaluate</option>
+          <option value="CREATE">Create</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- MCQ Specific Fields -->
+    <div id="mcq-fields" style="display:none;background:var(--bg-subtle, #f8f9fa);padding:1rem;border-radius:6px;margin-bottom:1rem">
+      <strong>MCQ Options (4 required):</strong>
+      <div class="row-2" style="gap:1rem;margin-top:.5rem">
+        <div class="form-group"><label>Option A</label><input type="text" name="option_a" placeholder="Option A text"></div>
+        <div class="form-group"><label>Option B</label><input type="text" name="option_b" placeholder="Option B text"></div>
+      </div>
+      <div class="row-2" style="gap:1rem">
+        <div class="form-group"><label>Option C</label><input type="text" name="option_c" placeholder="Option C text"></div>
+        <div class="form-group"><label>Option D</label><input type="text" name="option_d" placeholder="Option D text"></div>
+      </div>
+      <div class="form-group" style="margin:0">
+        <label>Correct Answer</label>
+        <select name="correct_answer">
+          <option value="A">Option A</option>
+          <option value="B">Option B</option>
+          <option value="C">Option C</option>
+          <option value="D">Option D</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="form-group">
+      <label for="q-expl">Explanation (Optional)</label>
+      <input type="text" id="q-expl" name="explanation" placeholder="Brief rationale or answer key…">
+    </div>
+    <button type="submit" class="btn btn-primary">Save to Question Bank</button>
+  </form>
+</div>
+
+<!-- ── Search & Filter Card ────────────────────────────────────────────────── -->
+<div class="card">
+  <div class="row-3" style="align-items:flex-end;gap:1rem">
+    <div class="form-group" style="margin:0">
+      <label>Search</label>
+      <input type="text" id="search-keyword" placeholder="Keyword in question or topic…"
+             onkeydown="if(event.key==='Enter')searchQuestions()">
+    </div>
+    <div class="form-group" style="margin:0">
+      <label>Subject</label>
+      <select id="search-subject" onchange="searchQuestions()">
+        <option value="All">All subjects</option>
+        {% for s in subjects %}<option value="{{ s }}">{{ s }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="form-group" style="margin:0">
+      <label>Unit</label>
+      <select id="search-unit" onchange="searchQuestions()">
+        <option value="All">All units</option>
+        {% for u in units %}<option value="{{ u }}">{{ u }}</option>{% endfor %}
+      </select>
+    </div>
+  </div>
+  <div class="btn-group" style="margin-top:.85rem">
+    <button type="button" class="btn btn-primary btn-sm" onclick="searchQuestions()">Search</button>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="clearFilters()">Clear</button>
+    <span id="q-count" style="font-size:.8rem;color:var(--text-muted);align-self:center">
+      {{ questions | length }} question{{ 's' if questions | length != 1 else '' }} total
+    </span>
+  </div>
+</div>
+
+<!-- ── Question Table ──────────────────────────────────────────────────────── -->
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th style="min-width:240px">Question</th>
+        <th>Subject</th>
+        <th>Topic</th>
+        <th>Type</th>
+        <th>Marks</th>
+        <th>Diff / Bloom</th>
+        <th>Source</th>
+      </tr>
+    </thead>
+    <tbody id="q-tbody">
+      {% if questions %}
+        {% for q in questions %}
+        <tr>
+          <td class="truncate" title="{{ q.question_text }}">{{ q.question_text[:140] }}{% if q.question_text|length > 140 %}…{% endif %}</td>
+          <td>{{ q.subject or "—" }}</td>
+          <td>{{ q.topic or "—" }}</td>
+          <td>{{ q.question_type }}</td>
+          <td>{{ q.marks }}</td>
+          <td>{{ q.difficulty }}/{{ q.bloom_level }}</td>
+          <td>
+            <span class="badge badge-{{ 'user' if q.source == 'user' else 'secondary' }}" style="font-size:.75rem">
+              {{ q.source }}
+            </span>
+          </td>
+        </tr>
+        {% endfor %}
+      {% else %}
+        <tr><td colspan="7" style="text-align:center;color:var(--text-muted)">No questions in your question bank yet.</td></tr>
+      {% endif %}
+    </tbody>
+  </table>
+</div>
+
+<div class="nav-links" style="margin-top:1.5rem">
+  <a href="{{ url_for('blueprint.blueprint_form') }}" class="btn btn-secondary">↩ Blueprint</a>
+  {% if workflow.has_blueprint %}
+  <a href="{{ url_for('generation.review_page') }}" class="btn btn-primary">Generate &amp; Review ➔</a>
+  {% endif %}
+</div>
+
+<script>
+function togglePanel(id) {
+  var el = document.getElementById(id);
+  if (el) el.style.display = (el.style.display === 'none' || !el.style.display) ? 'block' : 'none';
+}
+function toggleMcqFields(val) {
+  var mcq = document.getElementById('mcq-fields');
+  if (mcq) mcq.style.display = (val === 'MCQ') ? 'block' : 'none';
+}
+function clearFilters() {
+  document.getElementById('search-keyword').value = '';
+  document.getElementById('search-subject').value = 'All';
+  document.getElementById('search-unit').value = 'All';
+  searchQuestions();
+}
+</script>
+{% endblock %}

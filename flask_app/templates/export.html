@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Export{% endblock %}
+
+{% block content %}
+<h1>📥 Export</h1>
+{% if not paper %}
+  <div class="alert alert-info">No paper in session. Generate a paper first.</div>
+  <div class="nav-links">
+    <a href="{{ url_for('generation.review_page') }}" class="btn btn-primary">Generate &amp; Review ➔</a>
+  </div>
+{% else %}
+
+  <div class="card">
+    <div class="card-title">Paper Summary</div>
+    <p>
+      <strong>{{ paper.title }}</strong><br>
+      <span style="color:var(--text-muted)">
+        {{ paper.displayed_question_count }} displayed / {{ paper.required_question_count }} required ·
+        {{ paper.total_marks }} marks
+        {% if paper.subject %} · {{ paper.subject }}{% endif %}
+      </span>
+    </p>
+  </div>
+
+  <div class="download-grid">
+    <div class="download-card">
+      <div class="download-icon">📄</div>
+      <h3>PDF</h3>
+      <p>Formatted for print with headers, sections, and MCQ options.</p>
+      <a href="{{ url_for('export.download_pdf') }}" class="btn btn-primary">Download PDF</a>
+    </div>
+    <div class="download-card">
+      <div class="download-icon">📝</div>
+      <h3>DOCX</h3>
+      <p>Editable Word document for further customisation.</p>
+      <a href="{{ url_for('export.download_docx') }}" class="btn btn-primary">Download DOCX</a>
+    </div>
+    <div class="download-card">
+      <div class="download-icon">🗂</div>
+      <h3>JSON</h3>
+      <p>Structured data for integration or archiving.</p>
+      <a href="{{ url_for('export.download_json') }}" class="btn btn-secondary">Download JSON</a>
+    </div>
+  </div>
+
+  <div class="nav-links">
+    <a href="{{ url_for('generation.review_page') }}" class="btn btn-secondary">↩ Review Paper</a>
+    <a href="{{ url_for('main.home') }}" class="btn btn-secondary">🏠 Home</a>
+  </div>
+
+{% endif %}
+{% endblock %}

@@ -1,0 +1,57 @@
+"""Flask configuration — reads the same .env as the FastAPI backend."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(_PROJECT_ROOT / ".env")
+
+_secret = os.getenv("FLASK_SECRET_KEY", "").strip()
+if not _secret:
+    raise RuntimeError(
+        "FLASK_SECRET_KEY is not set.\n"
+        "Generate one and add it to .env:\n"
+        "  python -c \"import secrets; print('FLASK_SECRET_KEY=' + secrets.token_hex(32))\""
+    )
+
+
+class FlaskConfig:
+    # ── Flask core ────────────────────────────────────────────────────────────
+    SECRET_KEY: str = _secret
+    DEBUG: bool = os.getenv("FLASK_DEBUG", "false").lower() == "true"
+    TESTING: bool = False
+
+    # ── Upload limits ─────────────────────────────────────────────────────────
+    MAX_CONTENT_LENGTH: int = 10 * 1024 * 1024  # 10 MB; Flask enforces this globally
+    ALLOWED_EXTENSIONS: frozenset[str] = frozenset({"txt", "pdf", "docx"})
+    UPLOAD_TEMP_DIR: Path = _PROJECT_ROOT / "data" / "uploads"
+
+    # ── File-based session store ──────────────────────────────────────────────
+    SESSION_FILE_DIR: Path = _PROJECT_ROOT / "data" / "sessions"
+    SESSION_TTL_SECONDS: int = 7200  # 2 hours
+
+    # ── Flask signed-cookie settings ──────────────────────────────────────────
+    SESSION_COOKIE_HTTPONLY: bool = True
+    SESSION_COOKIE_SAMESITE: str = "Lax"
+    # Set FLASK_COOKIE_SECURE=true when serving over HTTPS in production
+    SESSION_COOKIE_SECURE: bool = os.getenv("FLASK_COOKIE_SECURE", "false").lower() == "true"
+
+    # ── LLM / database (same env vars as the FastAPI backend) ─────────────────
+    LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "local")
+    LLM_API_KEY: str = os.getenv("LLM_API_KEY", os.getenv("GROQ_API_KEY", ""))
+    LLM_MODEL: str = os.getenv("LLM_MODEL", os.getenv("GROQ_MODEL", "local-fallback"))
+    LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", os.getenv("GROQ_BASE_URL", ""))
+    DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./question_paper.db")
+
+
+class TestingConfig(FlaskConfig):
+    """Used by the Flask test suite (Phase 5)."""
+    SECRET_KEY: str = "test-secret-key-not-for-production"   # explicit, not random
+    TESTING: bool = True
+    DEBUG: bool = True
+    SESSION_FILE_DIR: Path = _PROJECT_ROOT / "data" / "test_sessions"
+    UPLOAD_TEMP_DIR: Path = _PROJECT_ROOT / "data" / "test_uploads"
+    SESSION_COOKIE_SECURE: bool = False

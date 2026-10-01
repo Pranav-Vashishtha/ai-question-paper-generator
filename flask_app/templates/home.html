@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}Home — AI Question Paper Generator{% endblock %}
+
+{% block content %}
+<h1>📝 AI Question Paper Generator</h1>
+<p>Automated, curriculum-aligned exam generation with deterministic rules and AI assistance.</p>
+<hr>
+
+{% if workflow.has_syllabus or workflow.has_blueprint or workflow.has_paper %}
+<div class="alert alert-info" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; flex-wrap: wrap; gap: 1rem;">
+  <div>
+    <strong>Active Session:</strong> You have an in-progress paper workflow.
+    {% if workflow.has_paper %}
+      (Paper generated and ready for review/export)
+    {% elif workflow.has_blueprint %}
+      (Blueprint configured)
+    {% else %}
+      (Syllabus uploaded)
+    {% endif %}
+  </div>
+  <div style="display: flex; gap: 0.5rem; align-items: center;">
+    {% if workflow.has_paper %}
+      <a href="{{ url_for('generation.review_page') }}" class="btn btn-primary btn-sm">Resume Review ➔</a>
+    {% elif workflow.has_blueprint %}
+      <a href="{{ url_for('blueprint.blueprint_form') }}" class="btn btn-primary btn-sm">Resume Blueprint ➔</a>
+    {% else %}
+      <a href="{{ url_for('syllabus.upload_form') }}" class="btn btn-primary btn-sm">Resume Syllabus ➔</a>
+    {% endif %}
+    <form method="POST" action="{{ url_for('main.reset_session') }}" style="margin: 0; display: inline;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn btn-secondary btn-sm" style="border-color: rgba(239, 68, 68, 0.5); color: #f87171;" onclick="return confirm('Clears current work. Saved papers are kept.');">🔄 Start New Paper</button>
+    </form>
+  </div>
+</div>
+{% endif %}
+
+<div class="workflow-grid">
+  <div class="workflow-card">
+    <div class="wc-icon">📄</div>
+    <h3>1. Syllabus Upload</h3>
+    <p>Upload course syllabi in TXT, PDF, or DOCX. The parser structures units, topics, and learning objectives automatically.</p>
+    <a href="{{ url_for('syllabus.upload_form') }}" class="btn btn-primary">Go to Upload ➔</a>
+  </div>
+
+  <div class="workflow-card">
+    <div class="wc-icon">📐</div>
+    <h3>2. Blueprint Designer</h3>
+    <p>Configure total marks, sections, question types, difficulty distributions, Bloom levels, and internal choices.</p>
+    {% if workflow.has_syllabus %}
+    <a href="{{ url_for('blueprint.blueprint_form') }}" class="btn btn-primary">Go to Blueprint ➔</a>
+    {% else %}
+    <span class="btn btn-secondary" style="opacity:.4;cursor:not-allowed">Upload first</span>
+    {% endif %}
+  </div>
+
+  <div class="workflow-card">
+    <div class="wc-icon">📚</div>
+    <h3>3. Question Bank</h3>
+    <p>Browse and search existing questions. Questions matching your blueprint are reused before LLM generation.</p>
+    <a href="{{ url_for('questions.question_bank') }}" class="btn btn-secondary">Browse Bank ➔</a>
+  </div>
+
+  <div class="workflow-card">
+    <div class="wc-icon">📋</div>
+    <h3>4. Generate &amp; Review</h3>
+    <p>Generate and assemble questions using deterministic rules, retrieval, and LLM with local fallback. Validates Bloom and duplicates.</p>
+    {% if workflow.has_blueprint %}
+    <a href="{{ url_for('generation.review_page') }}" class="btn btn-primary">Go to Review ➔</a>
+    {% else %}
+    <span class="btn btn-secondary" style="opacity:.4;cursor:not-allowed">Blueprint first</span>
+    {% endif %}
+  </div>
+
+  <div class="workflow-card">
+    <div class="wc-icon">📥</div>
+    <h3>5. Export</h3>
+    <p>Download the final examination paper as PDF, DOCX, or JSON with clear section and MCQ option formatting.</p>
+    {% if workflow.has_paper %}
+    <a href="{{ url_for('export.export_page') }}" class="btn btn-primary">Go to Export ➔</a>
+    {% else %}
+    <span class="btn btn-secondary" style="opacity:.4;cursor:not-allowed">Generate first</span>
+    {% endif %}
+  </div>
+
+  <div class="workflow-card">
+    <div class="wc-icon">⚡</div>
+    <h3>Quick Start</h3>
+    <p>Begin with a sample syllabus or your own file. The workflow guides you step by step.</p>
+    <a href="{{ url_for('syllabus.upload_form') }}" class="btn btn-primary">Start Now ➔</a>
+  </div>
+</div>
+
+<p class="footer-caption" style="margin-top:2rem">AI Question Paper Generator · FastAPI + Flask</p>
+{% endblock %}

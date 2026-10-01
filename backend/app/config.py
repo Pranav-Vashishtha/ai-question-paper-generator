@@ -1,0 +1,27 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic import AliasChoices, Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application configuration loaded from environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    LLM_PROVIDER: str = "local"
+    LLM_API_KEY: str = Field(default="", validation_alias=AliasChoices("LLM_API_KEY", "GROQ_API_KEY"))
+    LLM_MODEL: str = Field(default="local-fallback", validation_alias=AliasChoices("LLM_MODEL", "GROQ_MODEL"))
+    LLM_BASE_URL: str = Field(default="", validation_alias=AliasChoices("LLM_BASE_URL", "GROQ_BASE_URL"))
+    DATABASE_URL: str = "sqlite:///./question_paper.db"
+    API_BASE_URL: str = "http://localhost:8000"
+    PROJECT_ROOT: str = str(Path(__file__).resolve().parents[2])
+
+
+settings = Settings()
