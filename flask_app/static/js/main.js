@@ -116,7 +116,7 @@ function removeSection(idx) {
     if (el) el.value = _secCount;
 }
 
-// Called when the section-count input changes (the JS fix for Streamlit's outside-form bug)
+// Called when the section-count input changes to dynamically update section forms
 function syncSectionCount() {
     var el = $('#section-count');
     if (!el) return;

@@ -206,15 +206,20 @@ The application is structured for straightforward deployment as a **Web Service*
 | Variable | Required | Description | Example |
 | :--- | :--- | :--- | :--- |
 | `FLASK_SECRET_KEY` | **Yes** | 64-char random hex key for session signing | `python -c "import secrets; print(secrets.token_hex(32))"` |
-| `DATABASE_URL` | No | SQLite default, or Render PostgreSQL internal connection string | `postgresql://user:pass@dpg-host.render.com/dbname` |
+| `DATABASE_URL` | No | SQLite default, or Neon external PostgreSQL connection string | `postgresql://user:pass@ep-xyz.neon.tech/dbname` |
 | `SESSION_COOKIE_SECURE` | Recommended | Flags cookies with `Secure` flag over Render's HTTPS | `true` |
 | `LLM_PROVIDER` | No | Remote LLM provider (`groq`, `gemini`, or `local`) | `groq` |
 | `LLM_API_KEY` | If remote | API Key for LLM service | `gsk_...` |
 | `LLM_MODEL` | If remote | Model ID for question generation | `openai/gpt-oss-120b` |
 | `LLM_BASE_URL` | If remote | Base URL for OpenAI-compatible endpoint | `https://api.groq.com/openai/v1` |
+| `LLM_MAX_RETRIES` | No | Maximum retries on HTTP 429 rate limit (default: 1) | `1` |
+| `LLM_TIMEOUT` | No | Request timeout in seconds for LLM HTTP calls (default: 20) | `20` |
+| `LLM_MIN_INTERVAL` | No | Minimum pacing delay between LLM calls in seconds (recommended `2` on Render; default: 0.5) | `2` |
+
+> **Note on Generation Duration**: Groq free tier permits ~30 requests/minute. Setting `LLM_MIN_INTERVAL=2` on Render enforces courteous request pacing to avoid rate limits, meaning full paper generation takes slightly longer because of pacing between question slots.
 
 ### Database & Migration Behavior
-- **Automatic Migration & Dialect Conversion**: If using Render Managed PostgreSQL (`DATABASE_URL`), any connection string beginning with `postgres://` is automatically normalized to `postgresql://`.
+- **Automatic Migration & Dialect Conversion**: If using Neon (external PostgreSQL via `DATABASE_URL`), any connection string beginning with `postgres://` is automatically normalized to `postgresql://`.
 - **Automatic Seeding**: On a fresh database, tables are created automatically (`init_db`) and default seed questions are populated from `data/sample/question_bank.json`.
 - **Idempotent Updates**: Column additions (`subject`, `owner_id`, `fallback_used`) use dialect-agnostic SQLAlchemy inspection and execute cleanly on both SQLite and PostgreSQL.
 

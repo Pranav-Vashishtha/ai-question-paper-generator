@@ -1,3 +1,2 @@
-# Development & Legacy UI dependencies
+# Development dependencies
 -r requirements.txt
-streamlit==1.39.0

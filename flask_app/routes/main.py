@@ -1,8 +1,9 @@
 """Home, health, and session management routes."""
 from __future__ import annotations
 
+import os
 import uuid
-from flask import Blueprint, flash, jsonify, redirect, render_template, request, session, url_for
+from flask import Blueprint, current_app, flash, jsonify, redirect, render_template, request, send_from_directory, session, url_for
 
 from flask_app.utils import get_sid, get_store, validate_csrf
 
@@ -17,6 +18,15 @@ def home():
 @bp.get("/health")
 def health():
     return jsonify({"status": "ok", "service": "question-paper-generator (Flask)"})
+
+
+@bp.get("/favicon.ico")
+def favicon():
+    return send_from_directory(
+        os.path.join(current_app.root_path, "static"),
+        "favicon.ico",
+        mimetype="image/vnd.microsoft.icon",
+    )
 
 
 @bp.post("/reset")

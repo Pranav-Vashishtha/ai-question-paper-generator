@@ -23,7 +23,6 @@ class Settings(BaseSettings):
     LLM_TIMEOUT: float = Field(default=20.0, validation_alias=AliasChoices("LLM_TIMEOUT"))
     LLM_MIN_INTERVAL: float = Field(default=0.5, validation_alias=AliasChoices("LLM_MIN_INTERVAL"))
     DATABASE_URL: str = "sqlite:///./question_paper.db"
-    API_BASE_URL: str = "http://localhost:8000"
     PROJECT_ROOT: str = str(Path(__file__).resolve().parents[2])
 
     @field_validator("DATABASE_URL", mode="before")

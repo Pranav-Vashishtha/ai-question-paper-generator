@@ -65,6 +65,17 @@ def test_startup_and_homepage(client):
     assert r_health.json.get("status") == "ok"
 
 
+def test_favicon(client):
+    r_fav = client.get("/favicon.ico")
+    assert r_fav.status_code == 200
+    assert r_fav.mimetype == "image/vnd.microsoft.icon"
+    assert len(r_fav.data) > 0
+
+    r_home = client.get("/")
+    assert 'rel="icon"' in r_home.text
+    assert "favicon.ico" in r_home.text
+
+
 # ── 2. Server-side Step Order Enforcement ────────────────────────────────────
 
 def test_step_enforcement_redirects(client):

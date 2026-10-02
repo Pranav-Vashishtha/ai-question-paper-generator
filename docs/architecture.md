@@ -40,7 +40,7 @@ The system separates curriculum assessment logic from the presentation and trans
 ```
 
 ## Presentation Layer (Flask)
-- Replaced Streamlit UI with a lightweight, secure Flask application (`flask_app/`).
+- Lightweight, secure Flask application (`flask_app/`).
 - Routes invoke core service functions directly in-process without HTTP network overhead.
 - **Workflow Enforcement**: Direct access to downstream pages without prerequisite state returns a 302 redirect with user-friendly flash notifications.
 - **Security & Upload Hardening**:
