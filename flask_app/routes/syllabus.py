@@ -166,26 +166,14 @@ def upload_preview():
             if str(t.get("name", t) if isinstance(t, dict) else t).strip()
         ]
 
-    # Normalize selected_topics to dict mapping str(u_idx) -> list[int] for template safety
-    normalized_selected_topics = None
-    if isinstance(selected_topics, dict):
-        normalized_selected_topics = {}
-        for k, v in selected_topics.items():
-            if isinstance(v, list):
-                normalized_selected_topics[str(k)] = [int(x) for x in v if str(x).isdigit()]
-            elif isinstance(v, (int, str)) and str(v).isdigit():
-                normalized_selected_topics[str(k)] = [int(v)]
-    elif isinstance(selected_topics, (list, tuple, set)):
-        normalized_selected_topics = {}
-        for item in selected_topics:
-            if isinstance(item, str) and any(d in item for d in ("_", ":", ".")):
-                delim = "_" if "_" in item else (":" if ":" in item else ".")
-                parts = item.split(delim, 1)
-                u_str, t_str = parts[0].strip(), parts[1].strip()
-                if u_str.isdigit() and t_str.isdigit():
-                    normalized_selected_topics.setdefault(u_str, []).append(int(t_str))
-            elif isinstance(item, int):
-                normalized_selected_topics.setdefault(str(item), []).append(item)
+    # Normalize and prune selected_topics against selected_units
+    from flask_app.utils import prune_selected_topics
+    total_units = len(syllabus.get("units", [])) if isinstance(syllabus, dict) else 0
+    normalized_selected_topics = prune_selected_topics(selected_topics, selected_units, total_units)
+
+    # If selected_topics in session contained unselected units, persist the pruned selection
+    if selected_topics is not None and normalized_selected_topics is not None and normalized_selected_topics != selected_topics:
+        store.put(sid, "selected_topics", normalized_selected_topics)
 
     return render_template(
         "syllabus_preview.html",
@@ -332,6 +320,10 @@ def select_units():
 
         for u_str in validated_topics_dict:
             validated_topics_dict[u_str].sort()
+
+        # Prune topics against valid_indexes
+        from flask_app.utils import prune_selected_topics
+        validated_topics_dict = prune_selected_topics(validated_topics_dict, valid_indexes, total_units) or {}
 
         # If a selected unit has zero ticked topics, treat the unit as unselected
         valid_indexes = [u for u in valid_indexes if len(validated_topics_dict.get(str(u), [])) > 0]

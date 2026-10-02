@@ -59,25 +59,28 @@
     </div>
 
     {% if u_topics %}
-      <div class="topics-indent" style="padding-left: 1.9rem; margin-top: 0.5rem;">
+      <div id="topics-container-{{ idx }}" class="topics-indent{% if not is_selected %} dimmed{% endif %}" style="padding-left: 1.9rem; margin-top: 0.5rem;">
         <div style="font-size: 0.8rem; font-weight: 600; color: var(--text-muted); margin-bottom: 0.35rem;">Topics:</div>
         <ul style="list-style: none; padding-left: 0; margin: 0;">
           {% for t in u_topics %}
           {% set t_idx = loop.index0 %}
-          {% set is_t_selected = true %}
-          {% if selected_topics is not none %}
-            {% if selected_topics is mapping %}
-              {% set u_sel = selected_topics.get(idx|string) or selected_topics.get(idx) %}
-              {% set is_t_selected = (u_sel is none) or (t_idx in u_sel) %}
-            {% elif selected_topics is iterable and selected_topics is not string %}
-              {% set item_code_1 = idx|string ~ '_' ~ t_idx|string %}
-              {% set item_code_2 = idx|string ~ ':' ~ t_idx|string %}
-              {% set is_t_selected = (item_code_1 in selected_topics) or (item_code_2 in selected_topics) %}
+          {% set is_t_selected = false %}
+          {% if is_selected %}
+            {% set is_t_selected = true %}
+            {% if selected_topics is not none %}
+              {% if selected_topics is mapping %}
+                {% set u_sel = selected_topics.get(idx|string) or selected_topics.get(idx) %}
+                {% set is_t_selected = (u_sel is none) or (t_idx in u_sel) %}
+              {% elif selected_topics is iterable and selected_topics is not string %}
+                {% set item_code_1 = idx|string ~ '_' ~ t_idx|string %}
+                {% set item_code_2 = idx|string ~ ':' ~ t_idx|string %}
+                {% set is_t_selected = (item_code_1 in selected_topics) or (item_code_2 in selected_topics) %}
+              {% endif %}
             {% endif %}
           {% endif %}
           <li style="margin-bottom: 0.35rem;">
             <label style="display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; cursor: pointer; min-height: 44px;">
-              <input type="checkbox" name="selected_topics" value="{{ idx }}_{{ t_idx }}" class="topic-select-checkbox topic-unit-{{ idx }}" {% if is_t_selected %}checked{% endif %} style="width: 1.15rem; height: 1.15rem; min-width: 20px; min-height: 20px; cursor: pointer;" onchange="onTopicToggle({{ idx }})">
+              <input type="checkbox" name="selected_topics" value="{{ idx }}_{{ t_idx }}" class="topic-select-checkbox topic-unit-{{ idx }}" {% if is_t_selected %}checked{% endif %} {% if not is_selected %}disabled{% endif %} style="width: 1.15rem; height: 1.15rem; min-width: 20px; min-height: 20px; cursor: pointer;" onchange="onTopicToggle({{ idx }})">
               <span>{{ t | string | e }}</span>
             </label>
           </li>
@@ -119,20 +122,33 @@
 {% block scripts %}
 <script>
 function toggleAll(checked) {
-  document.querySelectorAll('.unit-select-checkbox').forEach(cb => cb.checked = checked);
-  document.querySelectorAll('.topic-select-checkbox').forEach(cb => cb.checked = checked);
+  document.querySelectorAll('.unit-select-checkbox').forEach(function(cb) {
+    cb.checked = checked;
+    onUnitToggle(cb.value, checked);
+  });
   updateSelectedCount();
 }
 function onUnitToggle(unitIdx, checked) {
-  document.querySelectorAll('.topic-unit-' + unitIdx).forEach(cb => cb.checked = checked);
+  var container = document.getElementById('topics-container-' + unitIdx);
+  if (container) {
+    if (checked) {
+      container.classList.remove('dimmed');
+    } else {
+      container.classList.add('dimmed');
+    }
+  }
+  document.querySelectorAll('.topic-unit-' + unitIdx).forEach(function(cb) {
+    cb.checked = checked;
+    cb.disabled = !checked;
+  });
   updateSelectedCount();
 }
 function onTopicToggle(unitIdx) {
   var unitCb = document.getElementById('unit-cb-' + unitIdx);
-  var anyChecked = Array.from(document.querySelectorAll('.topic-unit-' + unitIdx)).some(cb => cb.checked);
+  var anyChecked = Array.from(document.querySelectorAll('.topic-unit-' + unitIdx)).some(function(cb) { return cb.checked; });
   if (anyChecked && unitCb && !unitCb.checked) {
     unitCb.checked = true;
-    updateSelectedCount();
+    onUnitToggle(unitIdx, true);
   }
 }
 function updateSelectedCount() {

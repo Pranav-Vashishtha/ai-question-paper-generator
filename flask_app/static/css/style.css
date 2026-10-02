@@ -184,6 +184,7 @@ tr:hover td { background: rgba(255,255,255,0.018); }
 td.truncate { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .actions-cell { white-space: nowrap; }
 .row-actions { display: inline-flex; gap: 0.35rem; align-items: center; justify-content: flex-end; }
+.dimmed { opacity: 0.45; }
 
 /* ── Expander ────────────────────────────────────────────────────────────── */
 details {

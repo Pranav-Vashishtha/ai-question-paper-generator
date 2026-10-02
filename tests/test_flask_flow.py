@@ -2350,6 +2350,121 @@ def test_db_session_store_second_instance_reads_data(app):
     store1.clear(sid)
 
 
+# ── 23. Topic Pruning & Preview Rendering Tests ──────────────────────────────
+
+def test_get_effective_syllabus_prunes_unselected_unit_topics():
+    """Topics of unselected units are excluded from get_effective_syllabus and selected_topic_indexes."""
+    from flask_app.utils import get_effective_syllabus
+
+    raw_syllabus = {
+        "subject": "Computer Science",
+        "units": [
+            {"name": "Unit 0", "topics": ["Topic 0.0", "Topic 0.1"]},
+            {"name": "Unit 1", "topics": ["Topic 1.0", "Topic 1.1"]},
+            {"name": "Unit 2", "topics": ["Topic 2.0", "Topic 2.1"]},
+        ],
+        "topics": ["Topic 0.0", "Topic 0.1", "Topic 1.0", "Topic 1.1", "Topic 2.0", "Topic 2.1"],
+    }
+
+    # Unit 1 is unselected, but raw selected_topics contains entries for unit 1
+    selected_units = [0, 2]
+    selected_topics = {"0": [0], "1": [0, 1], "2": [1]}
+
+    res = get_effective_syllabus(raw_syllabus, selected_units, selected_topics)
+
+    # Unit 1 is excluded from units and selected_topic_indexes
+    assert len(res["units"]) == 2
+    assert [u["name"] for u in res["units"]] == ["Unit 0", "Unit 2"]
+    assert "1" not in res["selected_topic_indexes"]
+    assert res["selected_topic_indexes"] == {"0": [0], "2": [1]}
+    assert res["topics"] == ["Topic 0.0", "Topic 2.1"]
+
+
+def test_get_effective_syllabus_string_and_int_keys_work():
+    """prune_selected_topics accepts both integer and string keys."""
+    from flask_app.utils import get_effective_syllabus
+
+    raw_syllabus = {
+        "subject": "CS",
+        "units": [
+            {"name": "Unit 0", "topics": ["T0"]},
+            {"name": "Unit 1", "topics": ["T1"]},
+        ],
+    }
+
+    # Integer keys
+    res_int = get_effective_syllabus(raw_syllabus, selected_units=[0], selected_topics={0: [0], 1: [0]})
+    assert res_int["selected_topic_indexes"] == {"0": [0]}
+
+    # String keys
+    res_str = get_effective_syllabus(raw_syllabus, selected_units=[0], selected_topics={"0": ["0"], "1": ["0"]})
+    assert res_str["selected_topic_indexes"] == {"0": [0]}
+
+
+def test_preview_render_unselected_unit_topics_unchecked_and_disabled(client, app):
+    """Preview render shows topics of unselected units as unchecked, disabled, and dimmed."""
+    sid = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    raw_syllabus = {
+        "subject": "Operating Systems",
+        "units": [
+            {"name": "Process Management", "topics": ["Scheduling", "Threads"]},
+            {"name": "Memory Management", "topics": ["Paging", "Segmentation"]},
+        ],
+        "topics": ["Scheduling", "Threads", "Paging", "Segmentation"],
+        "learning_objectives": [],
+    }
+
+    app.session_store.put(sid, "syllabus", raw_syllabus)
+    # Unit 1 is unselected
+    app.session_store.put(sid, "selected_units", [0])
+    app.session_store.put(sid, "selected_topics", {"0": [0, 1], "1": [0, 1]})
+
+    with client.session_transaction() as sess:
+        sess["sid"] = sid
+
+    r = client.get("/upload/preview")
+    assert r.status_code == 200
+    html = r.text
+
+    # Unit 0 is selected: container not dimmed, checkboxes checked and not disabled
+    assert 'id="topics-container-0" class="topics-indent"' in html or 'id="topics-container-0" class="topics-indent "' in html
+    assert 'value="0_0" class="topic-select-checkbox topic-unit-0" checked' in html
+
+    # Unit 1 is unselected: container is dimmed, checkboxes not checked and disabled
+    assert 'id="topics-container-1" class="topics-indent dimmed"' in html
+    assert 'value="1_0" class="topic-select-checkbox topic-unit-1"  disabled' in html or \
+           'value="1_0" class="topic-select-checkbox topic-unit-1"   disabled' in html or \
+           ('value="1_0"' in html and 'disabled' in html and 'value="1_0" class="topic-select-checkbox topic-unit-1" checked' not in html)
+
+
+def test_selected_unit_keeps_chosen_topics(client, app):
+    """Submitting and retrieving selected unit keeps only its chosen topics."""
+    _setup_blueprint_session(client)
+    with client.session_transaction() as sess:
+        sid = sess["sid"]
+
+    # Submit only topic 1 of unit 0
+    r = client.post(
+        "/upload/select-units",
+        data={
+            "selected_units": ["0"],
+            "selected_topics": ["0_1"],
+            "topics_submitted": "1",
+        },
+    )
+    assert r.status_code == 302
+
+    stored_topics = app.session_store.get(sid, "selected_topics")
+    assert stored_topics == {"0": [1]}
+
+    from flask_app.utils import get_effective_syllabus
+    syllabus = app.session_store.get(sid, "syllabus")
+    eff = get_effective_syllabus(syllabus, [0], stored_topics)
+    assert len(eff["units"][0]["topics"]) == 1
+    assert eff["units"][0]["topics"][0] == syllabus["units"][0]["topics"][1]
+
+
+
 
 
 

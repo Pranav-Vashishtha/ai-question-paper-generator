@@ -58,6 +58,90 @@ def validate_csrf(token: str | None = None) -> bool:
     return hmac.compare_digest(str(candidate), str(expected))
 
 
+def prune_selected_topics(
+    selected_topics: dict | list | None,
+    selected_units: list[int] | None,
+    total_units: int | None = None,
+) -> dict | None:
+    """Prune selected_topics so only units in selected_units are kept.
+
+    Accepts both int and str keys. If selected_units is None, all units (0..total_units-1) are allowed.
+    Returns normalized dict {str(unit_idx): list[int]} or None if selected_topics is None.
+    """
+    if selected_topics is None:
+        return None
+
+    if selected_units is not None:
+        allowed_units: set[int] | None = set()
+        for u in selected_units:
+            try:
+                allowed_units.add(int(u))
+            except (ValueError, TypeError):
+                pass
+    elif total_units is not None:
+        allowed_units = set(range(total_units))
+    else:
+        allowed_units = None
+
+    pruned: dict[str, list[int]] = {}
+
+    if isinstance(selected_topics, dict):
+        for k, v in selected_topics.items():
+            try:
+                u_idx = int(k)
+            except (ValueError, TypeError):
+                continue
+            if allowed_units is not None and u_idx not in allowed_units:
+                continue
+            t_list: list[int] = []
+            if isinstance(v, (list, tuple, set)):
+                for t in v:
+                    try:
+                        t_list.append(int(t))
+                    except (ValueError, TypeError):
+                        pass
+            elif isinstance(v, (int, str)):
+                try:
+                    t_list.append(int(v))
+                except (ValueError, TypeError):
+                    pass
+            pruned[str(u_idx)] = sorted(set(t_list))
+    elif isinstance(selected_topics, (list, tuple, set)):
+        for item in selected_topics:
+            delim = None
+            for d in ("_", ":", "."):
+                if d in str(item):
+                    delim = d
+                    break
+            if delim:
+                parts = str(item).split(delim, 1)
+                try:
+                    u_idx = int(parts[0])
+                    t_idx = int(parts[1])
+                except (ValueError, TypeError):
+                    continue
+                if allowed_units is not None and u_idx not in allowed_units:
+                    continue
+                pruned.setdefault(str(u_idx), [])
+                if t_idx not in pruned[str(u_idx)]:
+                    pruned[str(u_idx)].append(t_idx)
+            elif isinstance(item, (int, str)):
+                try:
+                    t_idx = int(item)
+                except (ValueError, TypeError):
+                    continue
+                if allowed_units is not None and len(allowed_units) == 1:
+                    u_idx = next(iter(allowed_units))
+                    pruned.setdefault(str(u_idx), [])
+                    if t_idx not in pruned[str(u_idx)]:
+                        pruned[str(u_idx)].append(t_idx)
+
+    for k in pruned:
+        pruned[k].sort()
+
+    return pruned
+
+
 def get_effective_syllabus(
     raw_syllabus: dict | None,
     selected_units: list[int] | None = None,
@@ -68,6 +152,7 @@ def get_effective_syllabus(
     If selected_units is None, all units in raw_syllabus are considered.
     If selected_topics is None, all topics in the selected units are retained.
     Only ticked topics go into effective units and topics.
+    Unselected unit topics are pruned from selected_topic_indexes.
     """
     if not raw_syllabus or not isinstance(raw_syllabus, dict):
         return {}
@@ -75,7 +160,17 @@ def get_effective_syllabus(
         return raw_syllabus
 
     raw_units = raw_syllabus.get("units", [])
-    selected_set = set(selected_units) if selected_units is not None else set(range(len(raw_units)))
+    if selected_units is not None:
+        selected_set = set()
+        for x in selected_units:
+            try:
+                selected_set.add(int(x))
+            except (ValueError, TypeError):
+                pass
+    else:
+        selected_set = set(range(len(raw_units)))
+
+    pruned_topics = prune_selected_topics(selected_topics, selected_units, len(raw_units))
 
     filtered_units = []
     filtered_topics: list[str] = []
@@ -86,29 +181,10 @@ def get_effective_syllabus(
         unit_copy = dict(unit) if isinstance(unit, dict) else {"name": str(unit), "topics": []}
         u_topics = list(unit_copy.get("topics", []))
 
-        # Filter topics if selected_topics is provided
-        if selected_topics is not None:
-            allowed_t_indexes = None
-            if isinstance(selected_topics, dict):
-                if str(idx) in selected_topics:
-                    allowed_t_indexes = set(selected_topics[str(idx)])
-                elif idx in selected_topics:
-                    allowed_t_indexes = set(selected_topics[idx])
-            elif isinstance(selected_topics, list):
-                allowed_t_indexes = set()
-                for item in selected_topics:
-                    if isinstance(item, str) and any(delim in item for delim in ("_", ":", ".")):
-                        delim = "_" if "_" in item else (":" if ":" in item else ".")
-                        parts = item.split(delim, 1)
-                        if parts[0] == str(idx):
-                            try:
-                                allowed_t_indexes.add(int(parts[1]))
-                            except ValueError:
-                                pass
-                    elif isinstance(item, int) and len(selected_set) == 1:
-                        allowed_t_indexes.add(item)
-
-            if allowed_t_indexes is not None:
+        # Filter topics if pruned_topics is provided
+        if pruned_topics is not None:
+            if str(idx) in pruned_topics:
+                allowed_t_indexes = set(pruned_topics[str(idx)])
                 u_topics = [t for t_i, t in enumerate(u_topics) if t_i in allowed_t_indexes]
 
         # Never pass an empty unit (with zero ticked topics) to blueprint/generation
@@ -128,8 +204,8 @@ def get_effective_syllabus(
     filtered_syllabus["topics"] = filtered_topics
     if selected_units is not None:
         filtered_syllabus["selected_unit_indexes"] = sorted(selected_set)
-    if selected_topics is not None:
-        filtered_syllabus["selected_topic_indexes"] = selected_topics
+    if pruned_topics is not None:
+        filtered_syllabus["selected_topic_indexes"] = pruned_topics
     return filtered_syllabus
 
 
