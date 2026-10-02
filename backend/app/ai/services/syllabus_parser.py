@@ -54,7 +54,7 @@ CLASS_HEADER_PATTERN = re.compile(
 ROMAN_NUMERALS_20 = (
     r"XX|XIX|XVIII|XVII|XVI|XV|XIV|XIII|XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I"
 )
-VALID_NUMERAL_TOKEN = rf"(?:{ROMAN_NUMERALS_20}|\d+)"
+VALID_NUMERAL_TOKEN = rf"(?:{ROMAN_NUMERALS_20}|\d+|[A-D])"
 
 
 def _split_outside_parens(text: str, delimiters=(",", ".", ";", "?")) -> list[str]:
@@ -159,8 +159,12 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
         re.I,
     )
 
+    has_prefix_headings = any(unit_regex.match(l) for l in lines)
+    numbered_unit_regex = re.compile(r"^\s*(\d{1,2})\.\s+([A-Z][A-Za-z0-9\s,\-–—]{2,60})\s*$")
+
     for line in lines:
-        norm_line_for_class = re.sub(r"(?<=[XIVxiv])\s+(?=[XIVxiv])", "", line)
+        match_line = re.sub(r"^#+\s*", "", line).strip()
+        norm_line_for_class = re.sub(r"(?<=[XIVxiv])\s+(?=[XIVxiv])", "", match_line)
         m_cls = CLASS_HEADER_PATTERN.match(norm_line_for_class)
         if m_cls:
             c_raw = m_cls.group(1).upper().replace(" ", "")
@@ -169,7 +173,15 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
             prev_line = line
             continue
 
-        unit_match = unit_regex.match(line)
+        unit_match = unit_regex.match(match_line)
+        if not unit_match and not has_prefix_headings:
+            m_num = numbered_unit_regex.match(match_line)
+            if m_num:
+                num_str, title_str = m_num.groups()
+                class MockMatch:
+                    def groups(self):
+                        return ("Unit", num_str, title_str)
+                unit_match = MockMatch()
         if unit_match:
             in_note_block = False
             kind, number, title = unit_match.groups()
@@ -392,30 +404,75 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
         subtopics=list(dict.fromkeys(subtopics)),
         learning_objectives=list(dict.fromkeys(learning_objectives)),
         raw_text=text,
+        parse_method="fallback",
     )
 
 
-def parse_document(path: str | Path) -> SyllabusParseResult:
+def parse_document(path: str | Path, use_llm: bool = False) -> SyllabusParseResult:
     file_path = Path(path)
-    text = file_path.read_text(encoding="utf-8") if file_path.suffix.lower() in {".txt"} else ""
-    if file_path.suffix.lower() == ".pdf":
-        try:
-            from pypdf import PdfReader
+    subject = file_path.stem.replace("_", " ").title()
+    try:
+        from backend.app.ai.services.syllabus_extractor import extract_and_clean_syllabus
+        text = extract_and_clean_syllabus(file_path)
+    except Exception:
+        text = ""
 
-            reader = PdfReader(str(file_path))
-            try:
-                text = "\n".join(page.extract_text(extraction_mode="layout") or "" for page in reader.pages)
-            except Exception:
-                text = "\n".join(page.extract_text() or "" for page in reader.pages)
-        except Exception:
-            text = ""
-    elif file_path.suffix.lower() == ".docx":
-        try:
-            from docx import Document
+    if use_llm and text:
+        from backend.app.ai.services.syllabus_llm_parser import parse_syllabus_with_llm
+        llm_res, method, _ = parse_syllabus_with_llm(text, subject=subject)
+        if llm_res is not None:
+            return llm_res
 
-            doc = Document(str(file_path))
-            text = "\n".join(paragraph.text for paragraph in doc.paragraphs)
-        except Exception:
-            text = ""
+    res = parse_syllabus_text(text, subject=subject)
+    res.parse_method = "fallback"
+    return res
 
-    return parse_syllabus_text(text, subject=file_path.stem.replace("_", " ").title())
+
+def parse_syllabus(
+    text_or_path: str | Path, subject: str = "", use_llm: bool = True
+) -> tuple[SyllabusParseResult, str, float]:
+    """
+    Unified entry point for syllabus parsing across all boards and formats.
+    Pipeline:
+      1. Stage 1: Extraction & Section Pruning
+      2. Stage 2: SQLite Cache Lookup -> Groq LLM Structuring with Strict Grounding
+      3. Stage 3: Deterministic Hardened Fallback Parser
+    Returns (result, parse_method, grounding_seconds).
+    """
+    import time
+    from backend.app.ai.services.syllabus_extractor import (
+        extract_and_clean_syllabus,
+        prune_non_syllabus_sections,
+        _clean_page_lines,
+    )
+    from backend.app.ai.services.syllabus_llm_parser import parse_syllabus_with_llm
+
+    t0 = time.monotonic()
+    cleaned_text = ""
+    is_path = False
+
+    try:
+        p = Path(text_or_path)
+        if p.exists() and p.is_file():
+            is_path = True
+            cleaned_text = extract_and_clean_syllabus(p)
+            if not subject:
+                subject = p.stem.replace("_", " ").title()
+    except Exception:
+        pass
+
+    if not is_path:
+        raw_text = str(text_or_path)
+        cleaned_text = prune_non_syllabus_sections("\n".join(_clean_page_lines(raw_text)))
+
+    grounding_time = 0.0
+
+    if use_llm and cleaned_text:
+        llm_res, method, g_time = parse_syllabus_with_llm(cleaned_text, subject=subject, wall_clock_start=t0)
+        grounding_time = g_time
+        if llm_res is not None:
+            return llm_res, method, grounding_time
+
+    fallback_res = parse_syllabus_text(cleaned_text, subject=subject)
+    fallback_res.parse_method = "fallback"
+    return fallback_res, "fallback", grounding_time

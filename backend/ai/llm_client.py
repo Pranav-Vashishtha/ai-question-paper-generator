@@ -78,8 +78,9 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
         self.timeout = (
             timeout if timeout is not None else float(getattr(settings, "LLM_TIMEOUT", 20.0))
         )
+        configured_interval = float(getattr(settings, "LLM_MIN_INTERVAL", 2.0))
         self.min_interval = (
-            min_interval if min_interval is not None else float(getattr(settings, "LLM_MIN_INTERVAL", 0.5))
+            max(min_interval, configured_interval) if min_interval is not None else configured_interval
         )
         self._last_call_time = 0.0
 

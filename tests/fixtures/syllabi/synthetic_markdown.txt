@@ -1,0 +1,10 @@
+# Subject: Data Structures and Algorithms
+
+## Unit 1: Linear Data Structures
+Arrays and dynamic arrays, singly and doubly linked lists, stacks and queues, circular queues.
+
+## Unit 2: Non-Linear Data Structures
+Binary search trees, AVL trees, heaps and priority queues, graph representations.
+
+## Unit 3: Algorithm Analysis and Sorting
+Asymptotic notations, divide and conquer, merge sort, quicksort, dynamic programming.

@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     LLM_BASE_URL: str = Field(default="", validation_alias=AliasChoices("LLM_BASE_URL", "GROQ_BASE_URL"))
     LLM_MAX_RETRIES: int = Field(default=1, validation_alias=AliasChoices("LLM_MAX_RETRIES"))
     LLM_TIMEOUT: float = Field(default=20.0, validation_alias=AliasChoices("LLM_TIMEOUT"))
-    LLM_MIN_INTERVAL: float = Field(default=0.5, validation_alias=AliasChoices("LLM_MIN_INTERVAL"))
+    LLM_MIN_INTERVAL: float = Field(default=2.0, validation_alias=AliasChoices("LLM_MIN_INTERVAL"))
     DATABASE_URL: str = "sqlite:///./question_paper.db"
     PROJECT_ROOT: str = str(Path(__file__).resolve().parents[2])
 

@@ -1,0 +1,8 @@
+1. Software Engineering Concepts
+SDLC models, agile methodology, sprint planning.
+
+2. Testing and Quality Assurance
+Unit testing, integration testing, boundary value analysis.
+
+3. DevOps and Deployment
+Continuous integration, docker containers, deployment pipelines.

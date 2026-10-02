@@ -58,6 +58,7 @@ class SyllabusParseResult(BaseModel):
     subtopics: list[str] = Field(default_factory=list)
     learning_objectives: list[str] = Field(default_factory=list)
     raw_text: str = ""
+    parse_method: str = "fallback"
 
 
 class BlueprintSection(BaseModel):

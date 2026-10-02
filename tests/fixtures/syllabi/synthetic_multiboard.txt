@@ -1,0 +1,13 @@
+Subject: Information Technology
+
+Unit 1: Programming Fundamentals
+Variables, data types, control structures, functions, arrays and pointers.
+
+Module 2: Object-Oriented Principles
+Classes and objects, encapsulation, inheritance, polymorphism, abstract classes and interfaces.
+
+Part A: Web Development
+HTML5 structure, semantic tags, CSS styling, responsive design with flexbox and grid, JavaScript basics.
+
+Part B: Database Systems
+Relational model, SQL queries, normalization up to 3NF, transactions, ACID properties.

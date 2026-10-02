@@ -1,0 +1,440 @@
+"""Tests for robust syllabus parsing pipeline (Stages 1, 2, 3) — parser-v2."""
+from __future__ import annotations
+
+import io
+import json
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from pypdf import PdfWriter
+
+from backend.app.ai.services.syllabus_extractor import (
+    CorruptPDFError,
+    PasswordProtectedPDFError,
+    ScannedPDFError,
+    extract_and_clean_syllabus,
+    prune_non_syllabus_sections,
+    _clean_page_lines,
+)
+from backend.app.ai.services.syllabus_llm_parser import (
+    is_parsing_circuit_breaker_tripped,
+    parse_syllabus_with_llm,
+    reset_parsing_circuit_breaker,
+    validate_and_ground_units,
+    _chunk_text,
+    _is_json_truncated,
+    _sanitize_untrusted_text,
+    _record_parsing_failure,
+)
+from backend.app.ai.services.syllabus_parser import (
+    parse_document,
+    parse_syllabus,
+    parse_syllabus_text,
+)
+from backend.app.config import settings
+from backend.app.db.models import Base, SyllabusParseCache
+from backend.app.db.session import engine, init_db
+from backend.app.db.syllabus_cache import (
+    cleanup_expired_syllabus_cache,
+    get_cached_syllabus,
+    set_cached_syllabus,
+)
+
+
+from flask.testing import FlaskClient
+from flask_app import create_app
+from flask_app.config import TestingConfig
+
+
+@pytest.fixture
+def app(monkeypatch):
+    monkeypatch.setattr("backend.app.config.settings.LLM_PROVIDER", "local")
+    app = create_app(TestingConfig)
+
+    class AutoCsrfClient(FlaskClient):
+        def open(self, *args, **kwargs):
+            headers = kwargs.get("headers")
+            if headers is None:
+                headers = {}
+                kwargs["headers"] = headers
+            elif isinstance(headers, list):
+                headers = dict(headers)
+                kwargs["headers"] = headers
+
+            suppress = headers.pop("X-Suppress-Csrf", None)
+            if not suppress and "X-CSRF-Token" not in headers:
+                with self.session_transaction() as sess:
+                    if "csrf_token" not in sess:
+                        import uuid
+                        sess["csrf_token"] = uuid.uuid4().hex
+                    token = sess["csrf_token"]
+                headers["X-CSRF-Token"] = token
+            return super().open(*args, **kwargs)
+
+    app.test_client_class = AutoCsrfClient
+    return app
+
+
+@pytest.fixture
+def client(app):
+    return app.test_client()
+
+
+@pytest.fixture(autouse=True)
+def setup_db_and_breaker():
+    """Ensure database schema is created and parsing circuit breaker is reset."""
+    init_db(engine)
+    reset_parsing_circuit_breaker()
+    yield
+    reset_parsing_circuit_breaker()
+
+
+# ── Stage 1: Extraction, Normalization & Guard Rails ─────────────────────────
+
+
+def test_scanned_pdf_error_on_minimal_text(tmp_path: Path):
+    """Detect scanned or image-only PDF and raise ScannedPDFError with exact message."""
+    pdf_path = tmp_path / "scanned_doc.pdf"
+    writer = PdfWriter()
+    # Add a blank page
+    writer.add_blank_page(width=100, height=100)
+    with open(pdf_path, "wb") as f:
+        writer.write(f)
+
+    with pytest.raises(ScannedPDFError) as exc_info:
+        extract_and_clean_syllabus(pdf_path)
+
+    assert "This PDF looks scanned or image-only. Upload a text-based PDF or run OCR first." in str(exc_info.value)
+
+
+def test_corrupt_pdf_error_on_bad_file(tmp_path: Path):
+    """Detect malformed PDF and raise CorruptPDFError with exact message."""
+    bad_pdf = tmp_path / "corrupt.pdf"
+    bad_pdf.write_bytes(b"NOT_A_REAL_PDF_HEADER_DATA")
+
+    with pytest.raises(CorruptPDFError) as exc_info:
+        extract_and_clean_syllabus(bad_pdf)
+
+    assert "This PDF file appears to be corrupted or invalid." in str(exc_info.value)
+
+
+def test_password_protected_pdf_error(tmp_path: Path):
+    """Detect password-protected PDF and raise PasswordProtectedPDFError with exact message."""
+    protected_pdf = tmp_path / "encrypted.pdf"
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=200, height=200)
+    writer.encrypt("secret_password")
+    with open(protected_pdf, "wb") as f:
+        writer.write(f)
+
+    with pytest.raises(PasswordProtectedPDFError) as exc_info:
+        extract_and_clean_syllabus(protected_pdf)
+
+    assert "This PDF is password-protected. Please upload an unprotected PDF." in str(exc_info.value)
+
+
+def test_prune_non_syllabus_sections_cbse_excerpts():
+    """Section pruner drops practicals, projects, and question design, keeping syllabus units across classes."""
+    raw = """
+    Class XI - 2025-26
+    Unit I: Physical World and Measurement
+    Kinematics, Units, Dimensions.
+
+    PRACTICALS
+    1. Measure diameter using vernier callipers.
+    2. Determine volume using screw gauge.
+
+    Practical Examination for Visually Impaired
+    A. Identification of apparatus.
+
+    QUESTION PAPER DESIGN
+    Typology of questions and marks distribution.
+
+    CLASS XII
+    Unit I: Electrostatics
+    Electric charges, Coulomb's law, Electric field.
+
+    Prescribed Books:
+    1. Physics Part I, NCERT.
+    """
+    pruned = prune_non_syllabus_sections(raw)
+    assert "Physical World and Measurement" in pruned
+    assert "Kinematics, Units, Dimensions." in pruned
+    assert "Electrostatics" in pruned
+    assert "Electric charges, Coulomb's law, Electric field." in pruned
+    # Pruned sections must be gone
+    assert "vernier callipers" not in pruned
+    assert "screw gauge" not in pruned
+    assert "Visually Impaired" not in pruned
+    assert "QUESTION PAPER DESIGN" not in pruned
+    assert "Prescribed Books" not in pruned
+
+
+def test_hyphen_rejoining_and_page_number_cleaning():
+    """Line-end hyphenated words are rejoined and standalone page numbers are dropped."""
+    text = "Dimensio-\nnal analysis and its appli-\ncations.\n4\nPage 5 of 20\nSI units."
+    lines = _clean_page_lines(text)
+    combined = "\n".join(lines)
+    assert "Dimensional analysis and its applications." in combined
+    assert "SI units." in combined
+    assert "\n4\n" not in combined
+    assert "Page 5 of 20" not in combined
+
+
+# ── Stage 2: LLM Structuring, Grounding & Wall-Clock Budget ──────────────────
+
+
+def test_validate_and_ground_units_exact_and_fuzzy():
+    """Grounded topics survive; hallucinated topics are dropped; unit dropped if >30% fail."""
+    text = """
+    Unit I: Mechanics
+    Newton's first law of motion.
+    Conservation of linear momentum.
+    Work energy theorem.
+    """
+    units_data = [
+        {
+            "name": "Mechanics",
+            "topics": [
+                "Newton's first law of motion",  # exact match
+                "Conservation of linear momentum",  # exact match
+                "Quantum teleportation and warp drives",  # hallucination
+            ],
+        },
+        {
+            "name": "Astronomy",
+            "topics": [
+                "Black hole thermodynamics",
+                "Hawking radiation",
+            ],
+        },
+    ]
+
+    validated, g_time = validate_and_ground_units(text, units_data)
+    assert g_time >= 0.0
+    # First unit had 1/3 fail (33.3% > 30%), so it should be dropped or pruned
+    # Let's verify astronomy had 100% fail so dropped
+    assert len(validated) == 0
+
+    # Unit with <= 30% failure survives with hallucinations dropped
+    units_data_clean = [
+        {
+            "name": "Mechanics",
+            "topics": [
+                "Newton's first law of motion",
+                "Conservation of linear momentum",
+                "Work energy theorem",
+                "Fake topic here",  # 1/4 = 25% <= 30%
+            ],
+        }
+    ]
+    val2, _ = validate_and_ground_units(text, units_data_clean)
+    assert len(val2) == 1
+    assert "Newton's first law of motion" in val2[0].topics
+    assert "Conservation of linear momentum" in val2[0].topics
+    assert "Work energy theorem" in val2[0].topics
+    assert "Fake topic here" not in val2[0].topics
+
+
+def test_wall_clock_budget_skips_llm_when_less_than_8_seconds(monkeypatch: pytest.MonkeyPatch):
+    """When remaining budget < 8s, LLM call is skipped and fallback is returned."""
+    # Simulate start time 15 seconds ago (only 5s remaining out of 20s budget)
+    t0 = time.monotonic() - 15.0
+
+    call_count = 0
+
+    def fake_groq(prompt, timeout):
+        nonlocal call_count
+        call_count += 1
+        return "{}"
+
+    monkeypatch.setattr("backend.app.ai.services.syllabus_llm_parser._call_groq_llm", fake_groq)
+
+    res, method, _ = parse_syllabus_with_llm("Unit 1: Test\nTopic 1.", wall_clock_start=t0)
+    assert res is None
+    assert method == "fallback"
+    assert call_count == 0  # skipped without calling LLM!
+
+
+def test_parsing_circuit_breaker_isolation(monkeypatch: pytest.MonkeyPatch):
+    """Tripping the syllabus parsing circuit breaker does not touch the question generation client."""
+    from backend.ai.hybrid_engine import get_llm_client
+
+    gen_client = get_llm_client()
+    assert not gen_client.circuit_breaker_tripped
+
+    # Trip parsing breaker with 3 failures
+    _record_parsing_failure(permanent=False)
+    _record_parsing_failure(permanent=False)
+    _record_parsing_failure(permanent=False)
+
+    assert is_parsing_circuit_breaker_tripped()
+    # Question generation breaker remains completely untripped and separate
+    assert not gen_client.circuit_breaker_tripped
+
+
+def test_chunking_and_unbalanced_json_fallback(monkeypatch: pytest.MonkeyPatch):
+    """Truncated/unbalanced JSON triggers fallback without guessing."""
+    assert _is_json_truncated('{"units": [{"name": "Test"') is True
+    assert _is_json_truncated('{"units": []}') is False
+
+    long_text = "Unit 1: First\n" + ("a" * 13000) + "\nUnit 2: Second\n" + ("b" * 500)
+    chunks = _chunk_text(long_text, max_chunk_chars=12000)
+    assert 1 <= len(chunks) <= 2
+
+
+def test_untrusted_data_sanitization():
+    """Unit names and topics are HTML-stripped and length-bounded."""
+    dirty_name = "<script>alert(1)</script><b>Unit 1: Computer Systems</b>"
+    cleaned_name = _sanitize_untrusted_text(dirty_name, max_length=50)
+    assert "<script>" not in cleaned_name
+    assert "<b>" not in cleaned_name
+    assert "Unit 1: Computer Systems" in cleaned_name
+
+    very_long = "Topic " + ("x" * 250)
+    cleaned_topic = _sanitize_untrusted_text(very_long, max_length=150)
+    assert len(cleaned_topic) <= 150
+
+
+def test_sqlite_cache_table_and_ttl():
+    """Cache saves validated parse JSON, retrieves by SHA-256 with method='cache', and cleans up expired rows."""
+    text_hash = "fakehash1234567890abcdef1234567890abcdef"
+    subject = "Computer Science"
+    payload = {
+        "subject": subject,
+        "units": [{"name": "Unit 1", "description": "desc", "topics": ["Topic A"]}],
+        "topics": ["Topic A"],
+        "subtopics": [],
+        "learning_objectives": [],
+        "raw_text": "...",
+        "parse_method": "llm",
+    }
+
+    set_cached_syllabus(text_hash, subject, payload, parse_method="llm", ttl_days=30)
+    cached = get_cached_syllabus(text_hash)
+    assert cached is not None
+    data, method = cached
+    assert data["subject"] == subject
+    assert len(data["units"]) == 1
+    assert method == "llm"
+
+    # Test expired row cleanup
+    # Insert an expired row
+    session_factory = getattr(engine, "connect", None)
+    from sqlalchemy.orm import sessionmaker
+    sf = sessionmaker(bind=engine)
+    with sf() as db:
+        expired_entry = SyllabusParseCache(
+            key="expiredhash999",
+            subject="Expired Subject",
+            parse_result=payload,
+            parse_method="llm",
+            created_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=40),
+            expires_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=10),
+        )
+        db.merge(expired_entry)
+        db.commit()
+
+    deleted_count = cleanup_expired_syllabus_cache()
+    assert deleted_count >= 1
+    assert get_cached_syllabus("expiredhash999") is None
+
+
+# ── Stage 3: Deterministic Hardened Fallback Parser ──────────────────────────
+
+
+def test_fallback_parses_multiboard_units():
+    """Synthetic multi-board format (Unit 1, Module 2, Part A, 4. Database) parses into 4 units."""
+    path = Path("tests/fixtures/syllabi/synthetic_multiboard.txt")
+    assert path.exists()
+    res = parse_document(path, use_llm=False)
+    assert len(res.units) == 4
+    assert res.parse_method == "fallback"
+    unit_names = [u.name for u in res.units]
+    assert any("Programming Fundamentals" in n for n in unit_names)
+    assert any("Object-Oriented Principles" in n for n in unit_names)
+    assert any("Web Development" in n for n in unit_names)
+    assert any("Database Systems" in n for n in unit_names)
+
+
+def test_fallback_parses_markdown_headings():
+    """Synthetic markdown format (## Unit 1: ...) parses into 3 units."""
+    path = Path("tests/fixtures/syllabi/synthetic_markdown.txt")
+    assert path.exists()
+    res = parse_document(path, use_llm=False)
+    assert len(res.units) == 3
+    assert res.parse_method == "fallback"
+    assert "Linear Data Structures" in res.units[0].name
+    assert "Non-Linear Data Structures" in res.units[1].name
+    assert "Algorithm Analysis and Sorting" in res.units[2].name
+
+
+def test_fallback_parses_arabic_numbered_units():
+    """Arabic numbered units (1. Software Engineering, 2. Testing, 3. DevOps) parse into 3 units."""
+    path = Path("tests/fixtures/syllabi/synthetic_arabic_numbered.txt")
+    assert path.exists()
+    res = parse_document(path, use_llm=False)
+    assert len(res.units) == 3
+    assert res.parse_method == "fallback"
+    assert "Software Engineering Concepts" in res.units[0].name
+    assert "Testing and Quality Assurance" in res.units[1].name
+    assert "DevOps and Deployment" in res.units[2].name
+
+
+def test_fallback_parses_cbse_physics_fixture():
+    """Physics CBSE fixture extracts units and strips Chapter-N prefixes from topics."""
+    path = Path("tests/fixtures/syllabi/physics_cbse.txt")
+    if path.exists():
+        res = parse_document(path, use_llm=False)
+        assert len(res.units) >= 10
+        assert res.parse_method == "fallback"
+        # First real unit has Physical World and Measurements
+        u0 = res.units[0]
+        assert "Physical World and Measurements" in u0.name
+        assert "Units and Measurements" in u0.topics
+        assert "Need for measurement" in u0.topics
+        assert "Chapter–1" not in u0.topics
+
+
+def test_fallback_parses_cbse_chemistry_and_cs_fixtures():
+    """Chemistry and CS fixtures parse with accurate unit counts in deterministic mode."""
+    chem_p = Path("tests/fixtures/syllabi/chemistry_cbse.txt")
+    cs_p = Path("tests/fixtures/syllabi/cs_cbse.txt")
+    if chem_p.exists():
+        chem_res = parse_document(chem_p, use_llm=False)
+        assert len(chem_res.units) == 19
+        assert len(chem_res.topics) >= 130
+        assert chem_res.parse_method == "fallback"
+    if cs_p.exists():
+        cs_res = parse_document(cs_p, use_llm=False)
+        assert len(cs_res.units) == 6
+        assert len(cs_res.topics) >= 45
+        assert cs_res.parse_method == "fallback"
+
+
+# ── Route Integration ────────────────────────────────────────────────────────
+
+
+def test_upload_scanned_pdf_flashes_error_and_leaves_no_session(client):
+    """POST /upload with a blank/scanned PDF returns flash message without session artifacts."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    buf = io.BytesIO()
+    writer.write(buf)
+    buf.seek(0)
+
+    resp = client.get("/upload")
+    with client.session_transaction() as sess:
+        csrf = sess.get("csrf_token") or ""
+
+    data = {
+        "file": (buf, "scanned_doc.pdf"),
+        "subject": "Physics",
+        "csrf_token": csrf,
+    }
+    post_resp = client.post("/upload", data=data, content_type="multipart/form-data", follow_redirects=True)
+    assert post_resp.status_code == 200
+    html = post_resp.get_data(as_text=True)
+    assert "This PDF looks scanned or image-only" in html

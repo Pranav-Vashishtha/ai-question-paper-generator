@@ -106,3 +106,15 @@ class WorkflowSession(Base):
     data = Column(Text, default="{}")
     expires_at = Column(DateTime, nullable=False, index=True)
 
+
+class SyllabusParseCache(Base):
+    __tablename__ = "syllabus_parse_cache"
+
+    key = Column(String(64), primary_key=True)
+    subject = Column(String(255), default="")
+    parse_result = Column(JSON, nullable=False)
+    parse_method = Column(String(32), nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    expires_at = Column(DateTime, nullable=False, index=True)
+
+

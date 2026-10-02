@@ -95,7 +95,25 @@ def upload():
         upload_file.save(temp_path)
         _logger.info("Upload saved: session=%s file=%s size=%d",
                      sid, filename, temp_path.stat().st_size)
-        text = _extract_text(temp_path)
+        from backend.app.ai.services.syllabus_extractor import (
+            extract_and_clean_syllabus,
+            PasswordProtectedPDFError,
+            ScannedPDFError,
+            CorruptPDFError,
+        )
+        text = extract_and_clean_syllabus(temp_path)
+    except ScannedPDFError as exc:
+        _logger.warning("Scanned PDF detected: %s", exc)
+        flash(str(exc), "error")
+        return redirect(url_for("syllabus.upload_form"))
+    except PasswordProtectedPDFError as exc:
+        _logger.warning("Password-protected PDF uploaded: %s", exc)
+        flash(str(exc), "error")
+        return redirect(url_for("syllabus.upload_form"))
+    except CorruptPDFError as exc:
+        _logger.warning("Corrupt PDF uploaded: %s", exc)
+        flash(str(exc), "error")
+        return redirect(url_for("syllabus.upload_form"))
     except OSError as exc:
         _logger.exception("Upload save/read failed")
         flash(f"Could not read uploaded file: {exc}", "error")
@@ -117,7 +135,8 @@ def upload():
 
     subject = (request.form.get("subject") or "").strip()
     try:
-        result = parse_syllabus_text(text, subject)
+        from backend.app.ai.services.syllabus_parser import parse_syllabus
+        result, parse_method, _ = parse_syllabus(text, subject=subject, use_llm=True)
     except Exception as exc:
         _logger.exception("Syllabus parse failed")
         flash(f"Parsing failed: {exc}", "error")
@@ -127,7 +146,7 @@ def upload():
     store.delete(sid, "blueprint", "blueprint_draft", "generated_questions",
                  "assembled_paper", "export_artifacts_signature", "selected_units", "selected_topics")
     store.put(sid, "syllabus", result.model_dump())
-    _logger.info("Parsed: session=%s units=%d topics=%d", sid, len(result.units), len(result.topics))
+    _logger.info("Parsed: session=%s units=%d topics=%d method=%s", sid, len(result.units), len(result.topics), parse_method)
 
     n_topics = sum(len(u.topics) for u in result.units)
     flash(f"Syllabus parsed: {len(result.units)} unit(s), {n_topics} topic(s).", "success")
