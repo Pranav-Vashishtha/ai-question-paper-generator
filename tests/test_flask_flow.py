@@ -2,6 +2,7 @@
 import io
 import json
 import logging
+import os
 from unittest import mock
 
 import pytest
@@ -1404,6 +1405,49 @@ def test_session_store_path_strictly_rejects_non_hex_sid(app):
         store._path("")
 
 
+def test_session_store_write_raw_retries_on_permission_error(app, monkeypatch):
+    """SessionStore._write_raw retries os.replace up to 3 times, 50ms apart, on PermissionError."""
+    store = app.session_store
+    sid = "0123456789abcdef"
+
+    sleep_calls = []
+    monkeypatch.setattr("flask_app.session_store.time.sleep", lambda s: sleep_calls.append(s))
+
+    # 1. Eventual success: fails twice with PermissionError, succeeds on 3rd attempt
+    call_count = 0
+    real_replace = os.replace
+
+    def mock_replace_eventual_success(src, dst):
+        nonlocal call_count
+        call_count += 1
+        if call_count <= 2:
+            raise PermissionError("Access is denied (locked by anti-virus or search indexer)")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr("flask_app.session_store.os.replace", mock_replace_eventual_success)
+    store.put(sid, "retry_key", "retry_val")
+
+    assert call_count == 3
+    assert sleep_calls == [0.05, 0.05]
+    assert store.get(sid, "retry_key") == "retry_val"
+
+    # 2. Exhausted retries: fails with PermissionError on all 4 attempts (1 initial + 3 retries)
+    sleep_calls.clear()
+    fail_count = 0
+
+    def mock_replace_always_fails(src, dst):
+        nonlocal fail_count
+        fail_count += 1
+        raise PermissionError("Permanent lock")
+
+    monkeypatch.setattr("flask_app.session_store.os.replace", mock_replace_always_fails)
+    with pytest.raises(PermissionError):
+        store.put(sid, "fail_key", "fail_val")
+
+    assert fail_count == 4
+    assert sleep_calls == [0.05, 0.05, 0.05]
+
+
 def test_upload_new_syllabus_clears_selected_units_blueprint_and_paper(client, app):
     """Uploading a new syllabus must clear selected_units, blueprint, and assembled paper."""
     _setup_blueprint_session(client)
@@ -1931,6 +1975,192 @@ def test_flask_generate_rate_limited_returns_clear_message_and_banner(client, mo
     r_rev = client.get("/review")
     assert r_rev.status_code == 200
     assert expected_msg in r_rev.text
+
+
+# ── 12. Topic Selection Tests ────────────────────────────────────────────────
+
+def test_preview_page_renders_topic_checkboxes_ticked_by_default(client):
+    """Preview page renders a checkbox for each topic, all ticked by default."""
+    with open("data/sample/syllabus.txt", "rb") as f:
+        r_up = client.post("/upload", data={"file": (f, "syllabus.txt"), "subject": "Operating Systems"}, follow_redirects=True)
+    assert r_up.status_code == 200
+
+    r_prev = client.get("/upload/preview")
+    assert r_prev.status_code == 200
+    html = r_prev.text
+    assert 'class="topic-select-checkbox' in html
+    # Topics in Unit 1 are displayed with checked checkboxes
+    assert 'name="selected_topics" value="0_0"' in html
+    assert 'value="0_0" class="topic-select-checkbox topic-unit-0" checked' in html
+
+
+def test_select_topics_untick_topic_and_generate_never_appears(client, app):
+    """Unticked topic never appears in slots, questions, or assembled paper."""
+    with open("data/sample/syllabus.txt", "rb") as f:
+        client.post("/upload", data={"file": (f, "syllabus.txt"), "subject": "Operating Systems"}, follow_redirects=True)
+
+    with client.session_transaction() as sess:
+        sid = sess["sid"]
+
+    syllabus = app.session_store.get(sid, "syllabus")
+    unit_0_topics = syllabus["units"][0]["topics"]
+    assert len(unit_0_topics) >= 2
+    unticked_topic = unit_0_topics[-1]  # untick the last topic of Unit 0
+
+    # Submit selection: select Unit 0, only tick topic 0
+    payload = {
+        "selected_units": ["0"],
+        "selected_topics": ["0_0"],
+        "topics_submitted": "1",
+    }
+    r_sel = client.post("/upload/select-units", data=payload, follow_redirects=True)
+    assert r_sel.status_code == 200
+    assert "Blueprint Designer" in r_sel.text
+
+    bp = {
+        "institution": "Univ", "exam_name": "Topic Test Exam", "academic_session": "2025-26",
+        "subject": "Operating Systems", "course_code": "CS201", "semester": "4",
+        "exam_date": "2025-10-15", "duration": "1 Hour", "total_marks": 10,
+        "instructions": ["Ans all"], "number_of_sections": 1, "number_of_questions": 2,
+        "sections": [
+            {
+                "name": "Section A", "question_type": "SHORT_ANSWER",
+                "required_question_count": 2, "marks_per_question": 5,
+                "difficulty": "EASY", "bloom_level": "REMEMBER",
+                "internal_choice": False, "choice_pair_count": 0,
+            }
+        ],
+    }
+    r_bp = client.post("/blueprint/validate", json={"blueprint": bp})
+    assert r_bp.status_code == 200
+
+    r_gen = client.post("/generate", json={})
+    assert r_gen.status_code == 200
+
+    paper = app.session_store.get(sid, "assembled_paper")
+    assert paper is not None
+
+    all_qs = [q for s in paper.get("sections", []) for q in s.get("questions", [])]
+    assert len(all_qs) == 2
+    for q in all_qs:
+        # Unticked topic must never appear in any question or topic slot
+        assert q.get("topic") != unticked_topic
+        assert unticked_topic.lower() not in (q.get("topic") or "").lower()
+
+
+def test_select_topics_zero_topics_in_unit_handled(client, app):
+    """If a selected unit has zero ticked topics, treat it as unselected; never pass an empty unit to blueprint/generation.
+    If no units have ticked topics, reject with a clear message."""
+    with open("data/sample/syllabus.txt", "rb") as f:
+        client.post("/upload", data={"file": (f, "syllabus.txt"), "subject": "Operating Systems"}, follow_redirects=True)
+
+    with client.session_transaction() as sess:
+        sid = sess["sid"]
+
+    # 1. Selected units: 0 and 1. Unit 0 has topic 0_0 ticked, Unit 1 has 0 topics ticked.
+    # Unit 1 must be treated as unselected and never passed to blueprint/generation.
+    payload_partial = {
+        "selected_units": ["0", "1"],
+        "selected_topics": ["0_0"],
+        "topics_submitted": "1",
+    }
+    r_partial = client.post("/upload/select-units", data=payload_partial, follow_redirects=True)
+    assert r_partial.status_code == 200
+    assert "Blueprint Designer" in r_partial.text
+
+    stored_units = app.session_store.get(sid, "selected_units")
+    stored_topics = app.session_store.get(sid, "selected_topics")
+    # Unit 1 was treated as unselected because it had zero ticked topics
+    assert stored_units == [0]
+    assert stored_topics == {"0": [0]}
+    assert "1" not in stored_topics
+
+    # Check effective syllabus contains only Unit 0, never an empty unit
+    from flask_app.utils import get_effective_syllabus
+    raw_syl = app.session_store.get(sid, "syllabus")
+    eff_syl = get_effective_syllabus(raw_syl, stored_units, stored_topics)
+    assert len(eff_syl["units"]) == 1
+    assert eff_syl["units"][0]["name"] == raw_syl["units"][0]["name"]
+    assert len(eff_syl["units"][0]["topics"]) == 1
+    # Verify no empty unit in effective syllabus
+    assert all(len(u.get("topics", [])) > 0 for u in eff_syl["units"])
+
+    # 2. If all selected units have zero ticked topics, reject with a clear message
+    payload_all_empty = {
+        "selected_units": ["0"],
+        "topics_submitted": "1",
+    }
+    r_empty = client.post("/upload/select-units", data=payload_all_empty, follow_redirects=True)
+    assert r_empty.status_code == 200
+    assert "Select at least one unit with at least one topic to proceed." in r_empty.text
+
+
+def test_select_topics_invalid_index_rejected(client):
+    """Invalid topic indices (non-integer, out-of-range topic, out-of-range unit) are rejected cleanly."""
+    with open("data/sample/syllabus.txt", "rb") as f:
+        client.post("/upload", data={"file": (f, "syllabus.txt"), "subject": "Operating Systems"}, follow_redirects=True)
+
+    # 1. Non-integer topic index
+    r1 = client.post("/upload/select-units", data={
+        "selected_units": ["0"],
+        "selected_topics": ["0_abc"],
+        "topics_submitted": "1",
+    }, follow_redirects=True)
+    assert r1.status_code == 200
+    assert "Invalid topic index" in r1.text
+
+    # 2. Out of range topic index
+    r2 = client.post("/upload/select-units", data={
+        "selected_units": ["0"],
+        "selected_topics": ["0_99"],
+        "topics_submitted": "1",
+    }, follow_redirects=True)
+    assert r2.status_code == 200
+    assert "out of range for unit 0" in r2.text
+
+    # 3. Out of range unit index in topic string
+    r3 = client.post("/upload/select-units", data={
+        "selected_units": ["0"],
+        "selected_topics": ["99_0"],
+        "topics_submitted": "1",
+    }, follow_redirects=True)
+    assert r3.status_code == 200
+    assert "out of range" in r3.text
+
+
+def test_selected_topics_cleared_on_unit_change_and_new_upload(client, app):
+    """selected_topics is cleared when unit selection changes or a new syllabus is uploaded."""
+    with open("data/sample/syllabus.txt", "rb") as f:
+        client.post("/upload", data={"file": (f, "syllabus.txt"), "subject": "Operating Systems"}, follow_redirects=True)
+
+    with client.session_transaction() as sess:
+        sid = sess["sid"]
+
+    # Select Unit 0 and topic 0_0
+    client.post("/upload/select-units", data={
+        "selected_units": ["0"],
+        "selected_topics": ["0_0"],
+        "topics_submitted": "1",
+    }, follow_redirects=True)
+    assert app.session_store.get(sid, "selected_topics") == {"0": [0]}
+
+    # Change unit selection to Unit 1 and 2 without topic payload -> selected_topics is cleared
+    client.post("/upload/select-units", data={"selected_units": ["1", "2"]}, follow_redirects=True)
+    assert app.session_store.get(sid, "selected_topics") is None
+
+    # Set topic selection again
+    client.post("/upload/select-units", data={
+        "selected_units": ["1"],
+        "selected_topics": ["1_0"],
+        "topics_submitted": "1",
+    }, follow_redirects=True)
+    assert app.session_store.get(sid, "selected_topics") is not None
+
+    # Upload a new syllabus -> clears selected_topics
+    with open("data/sample/syllabus.txt", "rb") as f:
+        client.post("/upload", data={"file": (f, "syllabus.txt"), "subject": "Operating Systems"}, follow_redirects=True)
+    assert app.session_store.get(sid, "selected_topics") is None
+
 
 
 

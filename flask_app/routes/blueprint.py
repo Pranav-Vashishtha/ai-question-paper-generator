@@ -21,8 +21,9 @@ def blueprint_form():
         return redirect(url_for("syllabus.upload_form"))
 
     selected_units = store.get(sid, "selected_units")
+    selected_topics = store.get(sid, "selected_topics")
     from flask_app.utils import get_effective_syllabus
-    effective_syllabus = get_effective_syllabus(syllabus, selected_units)
+    effective_syllabus = get_effective_syllabus(syllabus, selected_units, selected_topics)
 
     blueprint_draft = store.get(sid, "blueprint_draft") or store.get(sid, "blueprint") or {}
 
@@ -84,8 +85,9 @@ def blueprint_validate():
     store.put(sid, "blueprint_draft", blueprint_data)
 
     selected_units = store.get(sid, "selected_units")
+    selected_topics = store.get(sid, "selected_topics")
     from flask_app.utils import get_effective_syllabus
-    effective_syllabus = get_effective_syllabus(syllabus, selected_units)
+    effective_syllabus = get_effective_syllabus(syllabus, selected_units, selected_topics)
 
     try:
         from backend.app.ai.services.blueprint_engine import validate_blueprint

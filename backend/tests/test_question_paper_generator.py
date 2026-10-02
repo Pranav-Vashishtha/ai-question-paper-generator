@@ -1266,5 +1266,152 @@ def test_duplicate_avoidance_skipped_when_llm_failed() -> None:
     assert questions[0].question_text != questions[1].question_text
 
 
+def test_parser_learning_outcomes_after_unit_adds_no_topics() -> None:
+    """Non-content headings like 'Learning Outcomes' or 'Evaluation' after a unit add no topics."""
+    from backend.app.ai.services.syllabus_parser import parse_syllabus_text
+
+    text = """
+    Operating Systems 101
+
+    Unit 1: Process Management
+    - CPU Scheduling
+    - Process Synchronization
+
+    Learning Outcomes:
+    - Understand concurrency mechanisms
+    - Analyze deadlock conditions
+
+    Course Objectives:
+    - Master operating system fundamentals
+
+    Skills:
+    - C programming
+    - Multithreading debug
+
+    Evaluation:
+    - Midterm: 30%
+    - Final: 70%
+
+    Marking Scheme:
+    - Theory: 80 marks
+    - Practical: 20 marks
+
+    Unit 2: Storage Management
+    - File Systems
+    - Disk Scheduling
+    """
+
+    res = parse_syllabus_text(text)
+    assert len(res.units) == 2
+    assert res.units[0].name == "Process Management"
+    assert res.units[0].topics == ["CPU Scheduling", "Process Synchronization"]
+
+    assert res.units[1].name == "Storage Management"
+    assert res.units[1].topics == ["File Systems", "Disk Scheduling"]
+
+    # None of the non-content text leaked into topics
+    all_topics = res.topics
+    for non_content in [
+        "Learning Outcomes", "Understand concurrency mechanisms", "Analyze deadlock conditions",
+        "Course Objectives", "Master operating system fundamentals",
+        "Skills", "C programming", "Multithreading debug",
+        "Evaluation", "Midterm: 30%", "Final: 70%",
+        "Marking Scheme", "Theory: 80 marks", "Practical: 20 marks",
+    ]:
+        assert non_content not in all_topics
+        assert non_content not in res.units[0].topics
+        assert non_content not in res.units[1].topics
+
+
+def test_parser_topics_starting_with_non_content_words_retained() -> None:
+    """Topics starting with non-content words (e.g. 'Evaluation of expressions', 'Skills in problem solving')
+    remain valid topics and do not cause subsequent topics in the unit to be ignored."""
+    from backend.app.ai.services.syllabus_parser import parse_syllabus_text
+
+    text = """
+    Data Structures & Programming
+
+    Unit 1: Stacks and Applications
+    - Infix to Postfix Conversion
+    - Evaluation of expressions
+    - Skills in problem solving
+    - Recursion using Stacks
+
+    Unit 2: Trees
+    - Binary Search Trees
+    - Tree Traversals
+    """
+
+    res = parse_syllabus_text(text)
+    assert len(res.units) == 2
+    u1_topics = res.units[0].topics
+    assert "Evaluation of expressions" in u1_topics
+    assert "Skills in problem solving" in u1_topics
+    assert "Recursion using Stacks" in u1_topics
+    assert u1_topics == [
+        "Infix to Postfix Conversion",
+        "Evaluation of expressions",
+        "Skills in problem solving",
+        "Recursion using Stacks",
+    ]
+
+
+def test_parser_non_content_split_patterns() -> None:
+    """'2. Learning Outcomes', 'Suggested Practical List (any 8)', 'Reference Books:'
+    still switch to ignore mode; 'Evaluation of expressions' and 'Skills in problem solving' stay topics."""
+    from backend.app.ai.services.syllabus_parser import parse_syllabus_text
+
+    text = """
+    Operating Systems & Algorithms
+
+    Unit 1: Core Fundamentals
+    - Process Management
+    - Evaluation of expressions
+    - Skills in problem solving
+    - Deadlock Handling
+    2. Learning Outcomes
+    - Should be able to analyze processes
+    - Ignored outcome topic
+    Suggested Practical List (any 8)
+    - Experiment 1: Fork
+    - Experiment 2: Pipe
+    Reference Books:
+    - Tanenbaum: Modern Operating Systems
+    - Silberschatz: Operating System Concepts
+
+    Unit 2: Memory Management
+    - Paging
+    - Segmentation
+    """
+    res = parse_syllabus_text(text)
+    assert len(res.units) == 2
+    u1_topics = res.units[0].topics
+    assert "Evaluation of expressions" in u1_topics
+    assert "Skills in problem solving" in u1_topics
+    assert "Process Management" in u1_topics
+    assert "Deadlock Handling" in u1_topics
+
+    # All non-content items under the headings must be ignored and not present in topics
+    ignored_items = [
+        "2. Learning Outcomes",
+        "Should be able to analyze processes",
+        "Ignored outcome topic",
+        "Suggested Practical List (any 8)",
+        "Experiment 1: Fork",
+        "Experiment 2: Pipe",
+        "Reference Books:",
+        "Tanenbaum: Modern Operating Systems",
+        "Silberschatz: Operating System Concepts",
+    ]
+    for item in ignored_items:
+        assert item not in u1_topics
+        assert item not in res.topics
+
+    assert res.units[1].topics == ["Paging", "Segmentation"]
+
+
+
+
+
 
 

@@ -6,12 +6,25 @@ from pathlib import Path
 from backend.app.schemas import SyllabusParseResult, SyllabusUnit
 
 
+# Strict anchor pattern: ONLY for skills, evaluation, marking scheme
+STRICT_NON_CONTENT_HEADER_PATTERN = re.compile(
+    r"^(?:\d+[\.\)]|[ivxlcdm]+[\.\)])?\s*(?:"
+    r"skills?|"
+    r"evaluation(?:\s+scheme)?|"
+    r"marking\s+scheme"
+    r")\s*[:\-]?\s*$",
+    re.I,
+)
+
+# Prefix pattern with word boundary \b: all other non-content headings
 NON_CONTENT_HEADER_PATTERN = re.compile(
     r"^(?:\d+[\.\)]|[ivxlcdm]+[\.\)])?\s*(?:"
+    r"learning\s+outcomes?|"
+    r"learning\s+objectives?|"
+    r"course\s+objectives?|"
     r"course\s+outcomes?|"
     r"program\s+outcomes?|"
     r"assessment\s+pattern|"
-    r"evaluation\s+scheme|"
     r"examination\s+scheme|"
     r"scheme\s+of\s+examination|"
     r"distribution\s+of\s+(?:theory\s+)?marks|"
@@ -57,8 +70,19 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
             current_section = "unit"
             continue
 
-        if NON_CONTENT_HEADER_PATTERN.match(line):
-            current_section = "ignore"
+        if NON_CONTENT_HEADER_PATTERN.match(line) or STRICT_NON_CONTENT_HEADER_PATTERN.match(line):
+            obj_match = re.match(
+                r"^(?:\d+[\.\)]|[ivxlcdm]+[\.\)])?\s*(?:learning\s+objectives?|course\s+objectives?|objectives?)\s*[:\-]?\s*(.*)$",
+                line,
+                flags=re.I,
+            )
+            if obj_match:
+                current_section = "objectives"
+                val = obj_match.group(1).strip()
+                if val:
+                    learning_objectives.append(val)
+            else:
+                current_section = "ignore"
             continue
 
         subject_match = re.match(
@@ -69,18 +93,6 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
         if subject_match:
             if not detected_subject:
                 detected_subject = subject_match.group(1).strip()
-            continue
-
-        objectives_header = re.match(
-            r"^(?:learning\s+objectives?|objectives?|learning\s+outcomes?)\s*[:\-]?\s*(.*)$",
-            line,
-            flags=re.I,
-        )
-        if objectives_header:
-            current_section = "objectives"
-            val = objectives_header.group(1).strip()
-            if val:
-                learning_objectives.append(val)
             continue
 
         label_match = re.match(

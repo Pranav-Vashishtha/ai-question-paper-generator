@@ -27,8 +27,9 @@ def review_page():
         return redirect(url_for("blueprint.blueprint_form"))
 
     selected_units = store.get(sid, "selected_units") if sid else None
+    selected_topics = store.get(sid, "selected_topics") if sid else None
     from flask_app.utils import get_effective_syllabus
-    effective_syllabus = get_effective_syllabus(syllabus, selected_units)
+    effective_syllabus = get_effective_syllabus(syllabus, selected_units, selected_topics)
 
     fallback_used = bool(store.get(sid, "fallback_used", False))
     fallback_message = store.get(sid, "fallback_message") if sid else None
@@ -74,8 +75,9 @@ def generate():
         return jsonify({"error": "No validated blueprint. Configure one first."}), 400
 
     selected_units = store.get(sid, "selected_units") if sid else None
+    selected_topics = store.get(sid, "selected_topics") if sid else None
     from flask_app.utils import get_effective_syllabus
-    effective_syllabus = get_effective_syllabus(syllabus, selected_units)
+    effective_syllabus = get_effective_syllabus(syllabus, selected_units, selected_topics)
 
     from backend.app.schemas import QuestionGenerationRequest
     required_count = sum(

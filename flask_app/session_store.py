@@ -57,7 +57,16 @@ class SessionStore:
         # Write to a sibling temp file then atomically replace
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, default=str, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, path)  # atomic on POSIX and Windows (same filesystem)
+        max_retries = 3
+        for attempt in range(max_retries + 1):
+            try:
+                os.replace(tmp, path)  # atomic on POSIX and Windows (same filesystem)
+                break
+            except PermissionError:
+                if attempt < max_retries:
+                    time.sleep(0.05)
+                else:
+                    raise
 
     # ── Public API ────────────────────────────────────────────────────────────
 
