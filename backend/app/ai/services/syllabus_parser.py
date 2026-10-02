@@ -28,6 +28,8 @@ NON_CONTENT_HEADER_PATTERN = re.compile(
     r"examination\s+scheme|"
     r"scheme\s+of\s+examination|"
     r"distribution\s+of\s+(?:theory\s+)?marks|"
+    r"course\s+structure|"
+    r"unit\s*[/]?\s*chapters?\s*[/]?\s*marks|"
     r"suggested\s+practicals?(?:\s+list)?|"
     r"practical(?:\s+list)?|"
     r"practicals?|"
@@ -44,6 +46,92 @@ NON_CONTENT_HEADER_PATTERN = re.compile(
     re.I,
 )
 
+CLASS_HEADER_PATTERN = re.compile(
+    r"^\s*class\s+(xi\s*i|xii|xi)\b(?:\s*\([^)]*\))?\s*$",
+    re.I,
+)
+
+ROMAN_NUMERALS_20 = (
+    r"XX|XIX|XVIII|XVII|XVI|XV|XIV|XIII|XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I"
+)
+VALID_NUMERAL_TOKEN = rf"(?:{ROMAN_NUMERALS_20}|\d+)"
+
+
+def _split_outside_parens(text: str, delimiters=(",", ".", ";", "?")) -> list[str]:
+    text = re.sub(r"\s+,", ",", text)
+    chunks: list[str] = []
+    current: list[str] = []
+    depth = 0
+    for char in text:
+        if char == "(":
+            depth += 1
+            current.append(char)
+        elif char == ")":
+            if depth > 0:
+                depth -= 1
+            current.append(char)
+        elif depth == 0 and char in delimiters:
+            chunk = "".join(current).strip()
+            if len(chunk) >= 3:
+                chunks.append(chunk)
+            current = []
+        else:
+            current.append(char)
+    if current:
+        chunk = "".join(current).strip()
+        if len(chunk) >= 3:
+            chunks.append(chunk)
+    return chunks
+
+
+def _format_topic_name(raw_topic: str) -> str:
+    raw_topic = re.sub(r"[ \t]+", " ", raw_topic).strip()
+    raw_topic = re.sub(r"(\b\w+)\s+-\s*(\w+)", r"\1-\2", raw_topic)
+    raw_topic = re.sub(r"^\d{1,3}\s+", "", raw_topic)
+    raw_topic = re.sub(r"^chapter\s*[-–—.]?\s*\d+\s*[:.\-–—]?\s*", "", raw_topic, flags=re.I)
+    if not re.match(r"^(?:topic|module|unit|chapter|part)\s+\d+$", raw_topic, re.I):
+        raw_topic = re.sub(r"(?<=[.\w])\s+\d{1,3}\s*$", "", raw_topic).strip()
+    raw_topic = re.sub(r"^\d{1,3}\s*$", "", raw_topic).strip()
+    if ":" in raw_topic:
+        cand = raw_topic.split(":", 1)[0].strip()
+        if cand and len(cand) >= 3:
+            raw_topic = cand
+    topic = raw_topic.rstrip(".;:-").strip()
+    if len(topic) <= 100:
+        return topic
+    shortened = topic[:100]
+    last_space = shortened.rfind(" ")
+    if last_space > 30:
+        shortened = shortened[:last_space].rstrip(",;:- ")
+    if shortened.count("(") > shortened.count(")"):
+        paren_idx = shortened.rfind("(")
+        if paren_idx > 20:
+            shortened = shortened[:paren_idx].rstrip(",;:- ")
+    return shortened.rstrip(",;:- ") + "…"
+
+
+def _is_marks_table_pseudo_unit(unit: dict) -> bool:
+    content_lines = [l.strip() for l in unit.get("main_content", []) if l.strip()]
+    if not content_lines:
+        return False
+
+    def _is_table_line(l: str) -> bool:
+        l_norm = re.sub(r"^\d{1,3}\s+", "", l).strip()
+        if re.match(r"^(?:chapter|unit)\s*[-–—.]?\s*(?:[ivxlcdm]+|\d+)\b", l_norm, re.I):
+            return True
+        if re.match(r"^(?:total\s+)?\d+(?:\s+marks?)?$", l_norm, re.I):
+            return True
+        if re.match(r"^(?:time\s*:\s*\d+|theory|course\s+structure)\b", l_norm, re.I):
+            return True
+        if not re.search(r"[,;:.!?]", l_norm) and len(l_norm.split()) <= 10:
+            return True
+        return False
+
+    if all(_is_table_line(l) for l in content_lines):
+        return True
+
+    return False
+
 
 def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -57,17 +145,42 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
     current_section: str = "unit"
     prev_line: str = ""
     open_bullet: bool = False
+    current_class: str | None = None
+    detected_classes: set[str] = set()
+    in_note_block: bool = False
+
+    has_unit_headings = any(
+        re.search(r"^\s*unit[\s:.\-–—]+(?:" + ROMAN_NUMERALS_20 + r"|\d+)(?=[\s:.\-–—]|$)", l, re.I)
+        for l in lines
+    )
+    unit_prefix = r"(unit|module|part)" if has_unit_headings else r"(unit|module|chapter|part)"
+    unit_regex = re.compile(
+        rf"^{unit_prefix}[\s:.\-–—]+({VALID_NUMERAL_TOKEN})(?=[\s:.\-–—]|$)(?:[\s:.\-–—]+(.*)|$)",
+        re.I,
+    )
 
     for line in lines:
-        unit_match = re.match(
-            r"^(unit|module|chapter|part)\s+(\d+|[ivxlcdm]+)\s*[:.\-]?\s*(.*)$",
-            line,
-            flags=re.I,
-        )
+        norm_line_for_class = re.sub(r"(?<=[XIVxiv])\s+(?=[XIVxiv])", "", line)
+        m_cls = CLASS_HEADER_PATTERN.match(norm_line_for_class)
+        if m_cls:
+            c_raw = m_cls.group(1).upper().replace(" ", "")
+            current_class = "Class XII" if c_raw == "XII" else "Class XI"
+            detected_classes.add(current_class)
+            prev_line = line
+            continue
+
+        unit_match = unit_regex.match(line)
         if unit_match:
+            in_note_block = False
             kind, number, title = unit_match.groups()
-            unit_name = title.strip() or f"{kind.title()} {number}"
-            current_unit = {"name": unit_name, "description": [], "topics": []}
+            unit_name = (title or "").strip() or f"{kind.title()} {number}"
+            current_unit = {
+                "name": unit_name,
+                "description": [],
+                "main_content": [],
+                "topics": [],
+                "class": current_class,
+            }
             parsed_units.append(current_unit)
             current_section = "unit"
             open_bullet = False
@@ -75,6 +188,7 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
             continue
 
         if NON_CONTENT_HEADER_PATTERN.match(line) or STRICT_NON_CONTENT_HEADER_PATTERN.match(line):
+            in_note_block = False
             obj_match = re.match(
                 r"^(?:\d+[\.\)]|[ivxlcdm]+[\.\)])?\s*(?:learning\s+objectives?|course\s+objectives?|objectives?)\s*[:\-]?\s*(.*)$",
                 line,
@@ -115,16 +229,19 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
                 prev_line = line
                 continue
             normalized_label = label.lower()
+            formatted_val = _format_topic_name(value)
             if normalized_label.startswith("topic"):
-                topics.append(value)
+                topics.append(formatted_val)
                 if current_unit is not None:
-                    current_unit["topics"].append(value)
+                    current_unit["topics"].append(formatted_val)
+                    current_unit["description"].append(line)
                 else:
-                    unassigned_topics.append(value)
+                    unassigned_topics.append(formatted_val)
             else:
                 subtopics.append(value)
                 if current_unit is not None:
-                    current_unit["topics"].append(value)
+                    current_unit["topics"].append(formatted_val)
+                    current_unit["description"].append(line)
             prev_line = line
             continue
 
@@ -144,59 +261,77 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
             prev_line = line
             continue
 
-        bullet_match = re.match(r"^(?:[-*•]|\d+[.)])\s+(.+)$", line)
-        if bullet_match and not re.search(r"[●•]", bullet_match.group(1)):
-            value = bullet_match.group(1).strip()
-            if current_section == "objectives":
-                learning_objectives.append(value)
-            else:
-                topics.append(value)
-                if current_unit is not None:
-                    current_unit["topics"].append(value)
-                else:
-                    unassigned_topics.append(value)
-            prev_line = line
-            continue
+        if current_unit is not None:
+            if in_note_block:
+                current_unit["description"].append(line)
+                prev_line = line
+                continue
 
-        if current_unit is None:
+            note_m = re.search(r"\bnote\s*:", line, re.I)
+            if note_m:
+                pre = line[:note_m.start()].strip()
+                note_part = line[note_m.start():].strip()
+                if pre:
+                    current_unit["main_content"].append(pre)
+                    current_unit["description"].append(pre)
+                current_unit["description"].append(note_part)
+                in_note_block = True
+                prev_line = line
+                continue
+
+            bullet_match = re.match(r"^(?:[-*•]|\d+[.)])\s+(.+)$", line)
+            if bullet_match and not re.search(r"[●•]", bullet_match.group(1)):
+                value = bullet_match.group(1).strip()
+                if current_section == "objectives":
+                    learning_objectives.append(value)
+                else:
+                    formatted_val = _format_topic_name(value)
+                    if formatted_val and len(formatted_val) >= 3:
+                        topics.append(formatted_val)
+                        current_unit["topics"].append(formatted_val)
+                    current_unit["description"].append(line)
+                prev_line = line
+                continue
+
+            current_unit["main_content"].append(line)
+            current_unit["description"].append(line)
+        else:
             if not detected_subject and not subject and len(line) < 100:
                 detected_subject = line
-        else:
-            if current_section == "objectives":
-                learning_objectives.append(line)
-            else:
-                current_unit["description"].append(line)
         prev_line = line
 
     final_subject = subject.strip() or detected_subject.strip()
 
-    if not parsed_units:
-        fallback_topics = unassigned_topics or topics
-        parsed_units.append({
-            "name": final_subject or "Syllabus",
-            "description": [],
-            "topics": list(dict.fromkeys(fallback_topics)),
-        })
-    elif unassigned_topics:
-        first_unit_topics = parsed_units[0]["topics"]
-        first_unit_topics.extend(topic for topic in unassigned_topics if topic not in first_unit_topics)
+    has_multiple_classes = len(detected_classes) >= 2
 
     for unit in parsed_units:
-        desc_text = " ".join(unit["description"]) if isinstance(unit.get("description"), list) else str(unit.get("description", ""))
-        if re.search(r"[●•]", desc_text):
-            # Split description on "●" and "•" (not commas)
-            segments = re.split(r"[●•]", desc_text)
+        if has_multiple_classes and unit.get("class"):
+            unit["name"] = f"{unit['class']} – {unit['name']}"
+
+        normalized_content = []
+        for l in unit.get("main_content", []):
+            if re.match(r"^chapter\s*[-–—.]?\s*\d+", l, re.I) and not l.endswith((".", ";", ":", "?", "!")):
+                normalized_content.append(l + ".")
+            else:
+                normalized_content.append(l)
+
+        main_text = " ".join(normalized_content)
+        main_text = re.sub(r"[ \t]+", " ", main_text).strip()
+
+        desc_raw = " ".join(unit["description"]) if isinstance(unit.get("description"), list) else str(unit.get("description", ""))
+        desc_clean = re.sub(r"[ \t]+", " ", desc_raw).strip()
+        desc_clean = re.sub(r"(\b\w+)\s+-\s*(\w+)", r"\1-\2", desc_clean)
+        desc_clean = re.sub(r"(?<=[.\w])\s+\d{1,3}\s*$", "", desc_clean).strip()
+        unit["description_text"] = desc_clean
+
+        if re.search(r"[●•]", main_text):
+            segments = re.split(r"[●•]", main_text)
             extracted_topics: list[str] = []
             for seg in segments:
                 seg_clean = seg.strip()
                 if not seg_clean or len(seg_clean) < 3:
                     continue
-                # For each segment, the topic is the text before the first ":" (trimmed, max ~80 chars), or the whole segment if there is no colon
-                if ":" in seg_clean:
-                    topic_candidate = seg_clean.split(":", 1)[0].strip()
-                else:
-                    topic_candidate = seg_clean.strip()
-                topic_candidate = topic_candidate[:80].rstrip(".;:-").strip()
+                topic_candidate = _format_topic_name(seg_clean)
                 if topic_candidate and len(topic_candidate) >= 3:
                     if topic_candidate not in extracted_topics:
                         extracted_topics.append(topic_candidate)
@@ -204,21 +339,47 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
                         subtopics.append(seg_clean)
             if extracted_topics:
                 unit["topics"] = extracted_topics
+        elif not unit["topics"] or (len(unit["topics"]) == 1 and len(main_text) > 300):
+            prose_candidates = _split_outside_parens(main_text)
+            extracted_topics = []
+            for cand in prose_candidates:
+                formatted = _format_topic_name(cand)
+                if formatted and len(formatted) >= 3 and formatted not in extracted_topics:
+                    extracted_topics.append(formatted)
+            # If prose splitting yields exactly one fragment longer than 8 words,
+            # use the unit title as the single topic instead (keep sentence in description).
+            if len(extracted_topics) == 1 and len(extracted_topics[0].split()) > 8:
+                extracted_topics = []
 
-        # If a unit still has no topics after that, use the unit name as its single topic
-        if not unit["topics"]:
-            unit_name = str(unit.get("name", "")).strip()
-            if unit_name:
-                unit["topics"].append(unit_name)
+            if extracted_topics:
+                unit["topics"] = extracted_topics
+            else:
+                unit_name = str(unit.get("name", "")).strip()
+                if unit_name:
+                    unit["topics"] = [unit_name]
 
         for topic in unit["topics"]:
             if topic not in topics:
                 topics.append(topic)
 
+    parsed_units = [u for u in parsed_units if not _is_marks_table_pseudo_unit(u)]
+
+    if not parsed_units:
+        fallback_topics = unassigned_topics or topics
+        parsed_units.append({
+            "name": final_subject or "Syllabus",
+            "description": [],
+            "main_content": [],
+            "topics": list(dict.fromkeys(fallback_topics)),
+        })
+    elif unassigned_topics:
+        first_unit_topics = parsed_units[0]["topics"]
+        first_unit_topics.extend(topic for topic in unassigned_topics if topic not in first_unit_topics)
+
     units = [
         SyllabusUnit(
             name=str(unit["name"]),
-            description=" ".join(unit["description"]).strip(),
+            description=unit.get("description_text", " ".join(unit["description"])).strip(),
             topics=list(dict.fromkeys(unit["topics"])),
         )
         for unit in parsed_units
@@ -242,7 +403,10 @@ def parse_document(path: str | Path) -> SyllabusParseResult:
             from pypdf import PdfReader
 
             reader = PdfReader(str(file_path))
-            text = "\n".join(page.extract_text() or "" for page in reader.pages)
+            try:
+                text = "\n".join(page.extract_text(extraction_mode="layout") or "" for page in reader.pages)
+            except Exception:
+                text = "\n".join(page.extract_text() or "" for page in reader.pages)
         except Exception:
             text = ""
     elif file_path.suffix.lower() == ".docx":

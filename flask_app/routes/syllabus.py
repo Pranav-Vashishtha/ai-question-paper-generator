@@ -29,7 +29,10 @@ def _extract_text(path: Path) -> str:
         try:
             from pypdf import PdfReader
             reader = PdfReader(str(path))
-            return "\n".join(page.extract_text() or "" for page in reader.pages)
+            try:
+                return "\n".join(page.extract_text(extraction_mode="layout") or "" for page in reader.pages)
+            except Exception:
+                return "\n".join(page.extract_text() or "" for page in reader.pages)
         except Exception as exc:
             _logger.warning("pypdf failed (%s); using bytes fallback", exc)
             return path.read_bytes().decode("utf-8", errors="ignore")

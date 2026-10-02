@@ -1491,6 +1491,306 @@ def test_parser_bullet_paragraph_continuation_with_colon_line() -> None:
     ]
 
 
+def test_parser_chemistry_unit_9_excerpt_with_note() -> None:
+    """Chemistry Unit 9 Hydrocarbons extracts prose topics and excludes Note block from topics."""
+    from backend.app.ai.services.syllabus_parser import parse_syllabus_text
+
+    text = """
+    Unit 9: Hydrocarbons
+    Classification, Alkanes, Alkenes, Alkynes, Aromatic Hydrocarbon, Carcinogenic and Toxicity.
+
+    Note: The following topics are included in the syllabus but will be assessed only formatively to reinforce understanding without adding to summative assessments. This reduces academic stress while ensuring meaningful learning. Schools can integrate these with existing chapters as they align well with related concepts. These are not to be evaluated in school -based internal assessments or year -end examinations.
+
+    1. Free radical mechanism of halogenation, combustion and pyrolysis.
+    """
+    res = parse_syllabus_text(text)
+    assert len(res.units) == 1
+    u = res.units[0]
+    assert u.name == "Hydrocarbons"
+    assert u.topics == [
+        "Classification",
+        "Alkanes",
+        "Alkenes",
+        "Alkynes",
+        "Aromatic Hydrocarbon",
+        "Carcinogenic and Toxicity",
+    ]
+    assert "Free radical mechanism of halogenation" not in u.topics
+    assert "Free radical mechanism" in u.description
+    assert "school-based" in u.description
+
+
+def test_parser_chemistry_unit_19_biomolecules_excerpt_with_note() -> None:
+    """Chemistry Biomolecules extracts prose topics and keeps Note text in description only."""
+    from backend.app.ai.services.syllabus_parser import parse_syllabus_text
+
+    text = """
+    Unit 10: Biomolecules
+    Carbohydrates. Proteins , Enzymes, Vitamins Nucleic Acids, Hormones
+
+    Note: The following topics are included in the syllabus but will be assessed only formatively to reinforce understanding without adding to summative assessments. This reduces academic stress while ensuring meaningful learning. Schools can integrate these with existing chapters as they align well with related concepts. These are not to be evaluated in school -based internal assessments or year -end examinations.
+
+    1. General introduction to DNA and RNA.
+    """
+    res = parse_syllabus_text(text)
+    assert len(res.units) == 1
+    u = res.units[0]
+    assert u.name == "Biomolecules"
+    assert u.topics == [
+        "Carbohydrates",
+        "Proteins",
+        "Enzymes",
+        "Vitamins Nucleic Acids",
+        "Hormones",
+    ]
+    assert "General introduction to DNA and RNA" not in u.topics
+    assert "General introduction" in u.description
+
+
+def test_parser_midline_note_handling() -> None:
+    """'Note:' starting mid-line leaves prior text in unit content and subsequent text in description only."""
+    from backend.app.ai.services.syllabus_parser import parse_syllabus_text
+
+    text = """
+    Unit 1: Thermodynamics
+    Concepts of system, types of systems, surroundings. Note: First law of thermodynamics is evaluated formatively only.
+    1. Mathematical formulation of first law.
+    """
+    res = parse_syllabus_text(text)
+    assert len(res.units) == 1
+    u = res.units[0]
+    assert u.topics == ["Concepts of system", "types of systems", "surroundings"]
+    assert "First law of thermodynamics" not in u.topics
+    assert "Mathematical formulation" not in u.topics
+    assert "First law of thermodynamics is evaluated formatively only" in u.description
+
+
+def test_parser_class_header_traps_and_multiclass_prefixing() -> None:
+    """Class header traps must NOT trigger class switching; real CLASS XI/XII in combined PDF prefixes units."""
+    from backend.app.ai.services.syllabus_parser import parse_syllabus_text
+
+    # 1. Traps: single class or references must NOT prefix unit names
+    trap_text = """
+    CLASSES XI-XII (2026-27)
+    Class-XI, Published by NCERT
+    Computer Science- Class XI
+    QUESTION PAPER DESIGN CLASSES XI & XII
+
+    Unit 1: Single Class Unit
+    Topic A, Topic B, Topic C.
+    """
+    res_single = parse_syllabus_text(trap_text)
+    assert len(res_single.units) == 1
+    assert res_single.units[0].name == "Single Class Unit"
+
+    # 2. Real combined PDF with both Class XI and Class XII prefixes with 'Class XII – <unit name>'
+    multiclass_text = """
+    CLASS XI (2025-26)
+    Unit 1: Computer Systems
+    Hardware, Software, Firmware.
+
+    CLASS XII (2025-26)
+    Unit 1: Computational Thinking
+    Functions, Recursion, Files.
+    """
+    res_multi = parse_syllabus_text(multiclass_text)
+    assert len(res_multi.units) == 2
+    assert res_multi.units[0].name == "Class XI – Computer Systems"
+    assert res_multi.units[1].name == "Class XII – Computational Thinking"
+
+
+def test_parser_long_bullet_with_parentheses_and_smart_truncation() -> None:
+    """Long bullet names are cut at word boundary before open parenthesis, never mid-word."""
+    from backend.app.ai.services.syllabus_parser import parse_syllabus_text
+
+    text = """
+    Unit 1: File Operations
+    ● Introduction to files, types of files (Text file, Binary file, CSV file), relative and absolute paths
+    ● Some Long Topic Exceeding One Hundred Characters In Overall Length (With Additional Details In Parentheses That Should Be Cut Cleanly) And More
+    """
+    res = parse_syllabus_text(text)
+    u = res.units[0]
+    assert len(u.topics) == 2
+    # Bullet 1: ~97 chars, parentheses closed -> smart truncation capped at word boundary
+    assert "Introduction to files" in u.topics[0]
+    assert not u.topics[0].endswith("re")  # Never ends in mid-word "...CSV file), re"
+    # Bullet 2: cuts before open '(' without unclosed parenthesis
+    assert "(" not in u.topics[1]
+    assert u.topics[1].endswith("…")
+
+
+def test_parser_trailing_page_number_stripped_from_description() -> None:
+    """Trailing 1-3 digit page numbers at the end of descriptions after periods or words are stripped."""
+    from backend.app.ai.services.syllabus_parser import parse_syllabus_text
+
+    text = """
+    Unit 1: Chemical Bonding
+    Hydrogen Bonding. 3
+    """
+    res = parse_syllabus_text(text)
+    u = res.units[0]
+    assert u.description == "Hydrogen Bonding."
+    assert not u.description.endswith("3")
+
+
+def test_parser_glyph_split_class_headers_and_plain_text() -> None:
+    """Class headers with glyph-split spaces like 'CLASS XI I' or 'CLASS X II' are normalized
+    and yield the exact same 'Class XI –' and 'Class XII –' prefixes as layout mode."""
+    from pathlib import Path
+    from pypdf import PdfReader
+    from backend.app.ai.services.syllabus_parser import parse_syllabus_text
+
+    text = """
+    CLASS XI
+    Unit 1: Foundations
+    Item 1, Item 2.
+
+    CLASS XI I
+    Unit 1: Advanced Topics
+    Topic X, Topic Y.
+    """
+    res = parse_syllabus_text(text)
+    assert len(res.units) == 2
+    assert res.units[0].name == "Class XI – Foundations"
+    assert res.units[1].name == "Class XII – Advanced Topics"
+
+    text2 = """
+    CLASS XI
+    Unit 1: Foundations
+    Item 1, Item 2.
+
+    CLASS X II
+    Unit 1: Advanced Topics
+    Topic X, Topic Y.
+    """
+    res2 = parse_syllabus_text(text2)
+    assert res2.units[1].name == "Class XII – Advanced Topics"
+
+    chem_pdf = Path(r"C:\Users\prana\Downloads\Chemistry_SecP2_2026-27.pdf")
+    if chem_pdf.exists():
+        reader = PdfReader(str(chem_pdf))
+        plain_text = "\n".join(p.extract_text() or "" for p in reader.pages)
+        res_plain = parse_syllabus_text(plain_text)
+        assert res_plain.units[0].name.startswith("Class XI – ")
+        assert res_plain.units[-1].name.startswith("Class XII – ")
+
+
+def test_parser_unit_header_rejections_and_valid_roman_numerals() -> None:
+    """Marks headers and invalid tokens must not match; real unit roman numerals must match."""
+    from backend.app.ai.services.syllabus_parser import parse_syllabus_text
+
+    text = """
+    Unit Chapters Marks
+    23 Chapter –1: Units and Measurements
+    Unit Marks
+    Unit Mix
+    Unit Name
+    UNIT / CHAPTERS / MARKS
+
+    Unit–I Physical World and Measurement
+    Chapter –1: Units and Measurements
+    Need for measurement: Units of measurement; systems of units; SI units.
+    """
+    res = parse_syllabus_text(text)
+    # None of "Unit Chapters Marks", "Unit Marks", "Unit Mix", "Unit Name", "UNIT / CHAPTERS / MARKS" became units
+    assert len(res.units) == 1
+    assert res.units[0].name == "Physical World and Measurement"
+
+    text2 = """
+    UNIT-VIII
+    Kinetic theory of gases, assumptions and pressure.
+
+    Unit IV:
+    Work, energy, power, kinetic energy.
+
+    Unit 2:
+    Motion in a straight line, uniform motion.
+    """
+    res2 = parse_syllabus_text(text2)
+    assert len(res2.units) == 3
+    assert res2.units[0].name == "Unit VIII"
+    assert res2.units[1].name == "Unit IV"
+    assert res2.units[2].name == "Unit 2"
+
+
+def test_parser_physics_marks_table_and_real_units_excerpts() -> None:
+    """Marks table pseudo-units are dropped; real units starting with Chapter–N are kept with Chapter-N stripped from topics."""
+    from backend.app.ai.services.syllabus_parser import parse_syllabus_text
+
+    text = """
+    COURSE STRUCTURE
+    Class XI - 2025 -26 (Theory)
+    Time: 3 hrs. Max Marks: 70
+    UNIT CHAPTERS MARKS
+    Unit–I Physical World and Measurement
+    23 Chapter –1: Units and Measurements
+    Unit-II Kinematics
+    Chapter –2: Motion in a Straight Line
+    Chapter –3: Motion in a Plane
+    Total 70
+
+    Unit I: Physical World and Measurements
+    Chapter –1: Units and Measurements
+    Need for measurement: Units of measurement; systems of units; SI units, fundamental and
+    derived units. significant figures , Determining the uncertainty in result . Dimensions of
+    physical quantities, dimensional analysis and its applications.
+    """
+    res = parse_syllabus_text(text)
+    # The marks table rows are dropped, only the real Unit I is kept
+    assert len(res.units) == 1
+    u = res.units[0]
+    assert u.name == "Physical World and Measurements"
+    assert "Chapter–1" not in u.topics
+    assert "Chapter 1" not in u.topics
+    assert "Chapter –1" not in u.topics
+    assert "Units and Measurements" in u.topics
+    assert "Need for measurement" in u.topics
+    assert "systems of units" in u.topics
+    assert "SI units" in u.topics
+    assert "fundamental and derived units" in u.topics
+    assert "significant figures" in u.topics
+    assert "Determining the uncertainty in result" in u.topics
+    assert "Dimensions of physical quantities" in u.topics
+    assert "dimensional analysis and its applications" in u.topics
+    # Description preserves the full raw text including Chapter label
+    assert "Chapter –1: Units and Measurements" in u.description or "Chapter" in u.description
+
+
+def test_parser_topic_name_formatting_and_number_stripping() -> None:
+    """Trailing/leading numbers and Chapter–N: labels are stripped from topic names."""
+    from backend.app.ai.services.syllabus_parser import _format_topic_name
+
+    assert _format_topic_name("Chapter –1: Units and Measurements") == "Units and Measurements"
+    assert _format_topic_name("23 Chapter –1: Units and Measurements") == "Units and Measurements"
+    assert _format_topic_name("Chapter –1") == ""
+    assert _format_topic_name("Chapter 1.") == ""
+    assert _format_topic_name("Motion in a Plane 23") == "Motion in a Plane"
+    assert (
+        _format_topic_name("Chapter-14: Semiconductor Electronics: Materials, Devices and Simple Circuits")
+        == "Semiconductor Electronics"
+    )
+
+
+def test_parser_chemistry_and_cs_counts_unaffected() -> None:
+    """Chemistry and Computer Science PDFs parse identically with 19 and 6 units."""
+    from pathlib import Path
+    from backend.app.ai.services.syllabus_parser import parse_document
+
+    chem_p = Path(r"C:\Users\prana\Downloads\Chemistry_SecP2_2026-27.pdf")
+    cs_p = Path(r"C:\Users\prana\Downloads\Computer_Science_SrSec_2025-26.pdf")
+    if chem_p.exists():
+        chem_res = parse_document(chem_p)
+        assert len(chem_res.units) == 19
+        assert len(chem_res.topics) == 138
+    if cs_p.exists():
+        cs_res = parse_document(cs_p)
+        assert len(cs_res.units) == 6
+        assert len(cs_res.topics) == 48
+
+
+
+
+
 
 
 
