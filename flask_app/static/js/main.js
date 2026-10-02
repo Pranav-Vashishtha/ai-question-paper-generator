@@ -37,6 +37,7 @@ var BLOOMS = ['REMEMBER','UNDERSTAND','APPLY','ANALYZE','EVALUATE','CREATE','MIX
 
 // Running count of sections currently in the DOM
 var _secCount = 0;
+var _lastValidSecCount = 1;
 
 function _sectionLabel(idx) {
     // 0→A, 1→B, …, 25→Z, 26→AA, etc.
@@ -109,19 +110,76 @@ function syncPairMax(idx) {
     if (parseInt(pair.value) > parseInt(req.value)) pair.value = req.value;
 }
 
-function removeSection(idx) {
-    var row = $('#srow_' + idx);
-    if (row) { row.remove(); _secCount--; }
+function reindexSections() {
+    var container = $('#sections-container');
+    if (!container) return;
+    var rows = Array.from(container.querySelectorAll('.section-row'));
+    _secCount = rows.length;
+    rows.forEach(function(row, idx) {
+        row.id = 'srow_' + idx;
+        var headerSpan = row.querySelector('.section-header > span');
+        if (headerSpan) headerSpan.textContent = _sectionLabel(idx);
+
+        var removeBtn = row.querySelector('.section-remove');
+        if (removeBtn) {
+            removeBtn.setAttribute('onclick', 'removeSection(' + idx + ')');
+        }
+
+        var sn = row.querySelector('input[name^="sn_"]');
+        if (sn) sn.name = 'sn_' + idx;
+
+        var sr = row.querySelector('input[name^="sr_"]');
+        if (sr) {
+            sr.name = 'sr_' + idx;
+            sr.id = 'req_' + idx;
+            sr.setAttribute('oninput', 'syncPairMax(' + idx + ')');
+        }
+
+        var sm = row.querySelector('input[name^="sm_"]');
+        if (sm) sm.name = 'sm_' + idx;
+
+        var st = row.querySelector('select[name^="st_"]');
+        if (st) st.name = 'st_' + idx;
+        var sd = row.querySelector('select[name^="sd_"]');
+        if (sd) sd.name = 'sd_' + idx;
+        var sb = row.querySelector('select[name^="sb_"]');
+        if (sb) sb.name = 'sb_' + idx;
+
+        var sic = row.querySelector('input[name^="sic_"]');
+        if (sic) {
+            sic.name = 'sic_' + idx;
+            sic.id = 'sic_' + idx;
+            sic.setAttribute('onchange', 'togglePairs(' + idx + ')');
+        }
+
+        var sp = row.querySelector('input[name^="sp_"]');
+        if (sp) {
+            sp.name = 'sp_' + idx;
+            sp.id = 'sp_' + idx;
+        }
+    });
+
+    _lastValidSecCount = _secCount;
     var el = $('#section-count');
     if (el) el.value = _secCount;
 }
 
-// Called when the section-count input changes to dynamically update section forms
-function syncSectionCount() {
-    var el = $('#section-count');
-    if (!el) return;
-    var target = Math.max(1, Math.min(30, parseInt(el.value) || 1));
-    el.value = target;
+function removeSection(idx) {
+    var container = $('#sections-container');
+    if (!container) return;
+    var rows = container.querySelectorAll('.section-row');
+    if (rows.length <= 1) {
+        showAlert('At least one section is required.', 'warning');
+        return;
+    }
+    var row = $('#srow_' + idx);
+    if (row) {
+        row.remove();
+        reindexSections();
+    }
+}
+
+function syncToTargetSections(target) {
     var container = $('#sections-container');
     if (!container) return;
 
@@ -134,6 +192,59 @@ function syncSectionCount() {
         var row = $('#srow_' + _secCount);
         if (row) row.remove();
     }
+    _lastValidSecCount = _secCount;
+    var el = $('#section-count');
+    if (el) el.value = _secCount;
+}
+
+function applySectionCount() {
+    var el = $('#section-count');
+    if (!el) return;
+    var valStr = (el.value !== undefined ? String(el.value) : '').trim();
+    if (valStr === '') {
+        el.value = _lastValidSecCount || _secCount || 1;
+        return;
+    }
+    var num = parseInt(valStr, 10);
+    if (isNaN(num)) {
+        el.value = _lastValidSecCount || _secCount || 1;
+        return;
+    }
+    var clamped = Math.max(1, Math.min(30, num));
+    el.value = clamped;
+    _lastValidSecCount = clamped;
+    syncToTargetSections(clamped);
+}
+
+function syncSectionCount() {
+    applySectionCount();
+}
+
+function onSectionCountBlur() {
+    applySectionCount();
+}
+
+function onSectionCountChange() {
+    applySectionCount();
+}
+
+function onSectionCountKeyDown(e) {
+    if (e.key === 'Enter') {
+        e.preventDefault();
+        applySectionCount();
+        var el = $('#section-count');
+        if (el) el.blur();
+    }
+}
+
+function stepSectionCount(delta) {
+    var el = $('#section-count');
+    var cur = parseInt(el ? el.value : _secCount, 10);
+    if (isNaN(cur)) cur = _lastValidSecCount || _secCount || 1;
+    var target = Math.max(1, Math.min(30, cur + delta));
+    if (el) el.value = target;
+    _lastValidSecCount = target;
+    syncToTargetSections(target);
 }
 
 // ── Toggle optional distribution/weight blocks ────────────────────────────────
@@ -148,26 +259,33 @@ function collectBlueprint() {
     var f = $('#blueprint-form');
     if (!f) return null;
 
+    applySectionCount();
+
     function fv(n) { var el = f.querySelector('[name="' + n + '"]'); return el ? el.value.trim() : ''; }
-    function fn(n) { var el = f.querySelector('[name="' + n + '"]'); return el ? (parseInt(el.value) || 0) : 0; }
+    function fn(n) { var el = f.querySelector('[name="' + n + '"]'); return el ? (parseInt(el.value, 10) || 0) : 0; }
     function fc(n) { var el = f.querySelector('[name="' + n + '"]'); return el ? el.checked : false; }
 
-    var sections = [];
-    for (var i = 0; i < _secCount; i++) {
-        var row = $('#srow_' + i);
-        if (!row) continue;
-        var ic = row.querySelector('[name="sic_' + i + '"]');
-        sections.push({
-            name: fv('sn_' + i),
-            question_type: fv('st_' + i),
-            required_question_count: fn('sr_' + i) || 1,
-            marks_per_question: fn('sm_' + i) || 1,
-            difficulty: fv('sd_' + i),
-            bloom_level: fv('sb_' + i),
+    var sectionRows = Array.from(f.querySelectorAll('.section-row'));
+    var sections = sectionRows.map(function(row, i) {
+        var ic = row.querySelector('[name^="sic_"]');
+        var sn = row.querySelector('[name^="sn_"]');
+        var st = row.querySelector('[name^="st_"]');
+        var sr = row.querySelector('[name^="sr_"]');
+        var sm = row.querySelector('[name^="sm_"]');
+        var sd = row.querySelector('[name^="sd_"]');
+        var sb = row.querySelector('[name^="sb_"]');
+        var sp = row.querySelector('[name^="sp_"]');
+        return {
+            name: (sn && sn.value.trim()) ? sn.value.trim() : _sectionLabel(i),
+            question_type: st ? st.value.trim() : 'MIXED',
+            required_question_count: sr ? (parseInt(sr.value, 10) || 1) : 1,
+            marks_per_question: sm ? (parseInt(sm.value, 10) || 1) : 1,
+            difficulty: sd ? sd.value.trim() : 'MIXED',
+            bloom_level: sb ? sb.value.trim() : 'MIXED',
             internal_choice: ic ? ic.checked : false,
-            choice_pair_count: (ic && ic.checked) ? fn('sp_' + i) : 0,
-        });
-    }
+            choice_pair_count: (ic && ic.checked && sp) ? (parseInt(sp.value, 10) || 0) : 0,
+        };
+    });
 
     var instructions = fv('instructions').split('\n').map(function(l) { return l.trim(); }).filter(Boolean);
 
@@ -178,7 +296,7 @@ function collectBlueprint() {
         exam_date: fv('exam_date'), duration: fv('duration'),
         total_marks: fn('total_marks'),
         instructions: instructions,
-        number_of_sections: _secCount,
+        number_of_sections: sections.length,
         number_of_questions: sections.reduce(function(a, s) { return a + s.required_question_count; }, 0),
         sections: sections,
         unit_weightage: {}, topic_weightage: {},
@@ -425,7 +543,16 @@ document.addEventListener('DOMContentLoaded', function() {
             _secCount++;
         }
     }
+    _lastValidSecCount = _secCount;
     if (countEl) countEl.value = _secCount;
+
+    var bpForm = $('#blueprint-form');
+    if (bpForm) {
+        bpForm.addEventListener('submit', function(e) {
+            e.preventDefault();
+            applySectionCount();
+        });
+    }
 
     // Restore optional block visibility
     ['configure_difficulty','configure_bloom','configure_units','configure_topics'].forEach(function(id) {

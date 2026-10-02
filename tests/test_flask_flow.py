@@ -2464,6 +2464,90 @@ def test_selected_unit_keeps_chosen_topics(client, app):
     assert eff["units"][0]["topics"][0] == syllabus["units"][0]["topics"][1]
 
 
+def test_blueprint_page_renders_stepper_buttons(client):
+    """Rendered blueprint page contains the +/- stepper buttons, numeric inputmode, and section-count input."""
+    _setup_blueprint_session(client)
+    r = client.get("/blueprint")
+    assert r.status_code == 200
+    html = r.get_data(as_text=True)
+
+    assert 'id="sec-count-dec"' in html
+    assert 'id="sec-count-inc"' in html
+    assert 'id="section-count"' in html
+    assert 'inputmode="numeric"' in html
+    assert 'stepSectionCount(-1)' in html
+    assert 'stepSectionCount(1)' in html
+    # Assert +/- button labels/text are rendered
+    assert ">-</button>" in html or ">−</button>" in html
+    assert ">+</button>" in html
+
+
+def test_server_rejects_section_counts_outside_1_to_30_and_mismatch(client):
+    """Server rejects section counts outside 1-30 (e.g. 0, 31) and count/rows mismatch."""
+    from backend.app.ai.services.blueprint_engine import validate_blueprint
+
+    base_sec = {
+        "name": "Section 1",
+        "question_type": "SHORT_ANSWER",
+        "required_question_count": 2,
+        "marks_per_question": 5,
+        "difficulty": "EASY",
+        "bloom_level": "REMEMBER",
+        "internal_choice": False,
+        "choice_pair_count": 0,
+    }
+    base_bp = {
+        "subject": "CS",
+        "total_marks": 10,
+        "number_of_sections": 1,
+        "sections": [base_sec],
+    }
+
+    # 1. Reject count 0
+    bp_0 = dict(base_bp, number_of_sections=0, sections=[])
+    res_0 = validate_blueprint(bp_0)
+    assert not res_0.is_valid
+    assert any("greater than zero" in e.lower() for e in res_0.errors)
+
+    # 2. Reject count 31
+    secs_31 = [
+        dict(base_sec, name=f"Section {i}", required_question_count=1, marks_per_question=1)
+        for i in range(1, 32)
+    ]
+    bp_31 = dict(base_bp, total_marks=31, number_of_sections=31, sections=secs_31)
+    res_31 = validate_blueprint(bp_31)
+    assert not res_31.is_valid
+    assert any("cannot exceed 30" in e.lower() or "more than 30" in e.lower() for e in res_31.errors)
+
+    # 3. Reject > 30 sections even when number_of_sections is absent
+    bp_no_num_31 = dict(base_bp, total_marks=31, number_of_sections=None, sections=secs_31)
+    res_no_num_31 = validate_blueprint(bp_no_num_31)
+    assert not res_no_num_31.is_valid
+    assert any("more than 30" in e.lower() for e in res_no_num_31.errors)
+
+    # 4. Reject 0 sections even when number_of_sections is absent
+    bp_no_num_0 = dict(base_bp, number_of_sections=None, sections=[])
+    res_no_num_0 = validate_blueprint(bp_no_num_0)
+    assert not res_no_num_0.is_valid
+    assert any("at least one section" in e.lower() for e in res_no_num_0.errors)
+
+    # 5. Reject count / rows mismatch
+    bp_mismatch = dict(base_bp, number_of_sections=3, sections=[base_sec])  # 3 vs 1
+    res_mismatch = validate_blueprint(bp_mismatch)
+    assert not res_mismatch.is_valid
+    assert any("does not match" in e.lower() for e in res_mismatch.errors)
+
+    # 6. Verify via /blueprint/validate route as well
+    _setup_blueprint_session(client)
+    for bp_payload in [bp_0, bp_31, bp_mismatch]:
+        r = client.post("/blueprint/validate", json={"blueprint": bp_payload})
+        assert r.status_code == 200
+        data = r.get_json()
+        assert data["is_valid"] is False
+        assert len(data["errors"]) > 0
+
+
+
 
 
 

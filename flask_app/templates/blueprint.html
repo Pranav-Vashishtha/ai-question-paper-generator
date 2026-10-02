@@ -17,10 +17,17 @@
 {% endif %}
 
 {# Inline data for JS — section count management ────────────────────────────── #}
+{% set draft_sections = blueprint_draft.get('sections', []) or [] %}
+{% if draft_sections | length > 0 %}
+  {% set default_sections_count = draft_sections | length %}
+{% else %}
+  {% set default_sections_count = [units | length, 6] | min %}
+  {% if default_sections_count < 1 %}{% set default_sections_count = 1 %}{% endif %}
+{% endif %}
 {% block scripts %}
 <script>
 var _initialSections    = {{ (blueprint_draft.get('sections', []) or []) | tojson }};
-var _defaultSectionCount = {{ [blueprint_draft.get('sections', []) | length, units | length, 1] | max }};
+var _defaultSectionCount = {{ default_sections_count }};
 </script>
 {% endblock %}
 
@@ -139,9 +146,13 @@ var _defaultSectionCount = {{ [blueprint_draft.get('sections', []) | length, uni
       📋 Section Configuration
       <div class="form-group" style="margin:0;display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;">
         <label style="text-transform:none;font-size:.85rem;color:var(--text-muted);margin:0">Sections:</label>
-        <input type="number" id="section-count" min="1" max="30"
-          value="{{ [blueprint_draft.get('sections', []) | length, units | length, 1] | max }}"
-          style="width:70px;max-width:100%" oninput="syncSectionCount()">
+        <div class="section-count-stepper" style="display:inline-flex;align-items:center;gap:0.35rem;">
+          <button type="button" class="btn btn-secondary stepper-btn" id="sec-count-dec" aria-label="Decrease section count" onclick="stepSectionCount(-1)">-</button>
+          <input type="number" id="section-count" min="1" max="30" inputmode="numeric"
+            value="{{ default_sections_count }}"
+            onblur="onSectionCountBlur()" onchange="onSectionCountChange()" onkeydown="onSectionCountKeyDown(event)">
+          <button type="button" class="btn btn-secondary stepper-btn" id="sec-count-inc" aria-label="Increase section count" onclick="stepSectionCount(1)">+</button>
+        </div>
       </div>
     </div>
     <div id="sections-container">

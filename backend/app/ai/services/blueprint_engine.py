@@ -115,6 +115,8 @@ def validate_blueprint(
     if blueprint.number_of_sections is not None:
         if blueprint.number_of_sections <= 0:
             errors.append("Number of sections must be greater than zero.")
+        elif blueprint.number_of_sections > 30:
+            errors.append("Number of sections cannot exceed 30.")
         if blueprint.number_of_sections != len(sections):
             errors.append(
                 f"Configured section count ({blueprint.number_of_sections}) does not match "
@@ -122,6 +124,8 @@ def validate_blueprint(
             )
     if not sections:
         errors.append("Add at least one section to the blueprint.")
+    elif len(sections) > 30:
+        errors.append("Blueprint cannot contain more than 30 sections.")
 
     for index, section in enumerate(sections, start=1):
         label = section.name.strip() or f"Section {index}"

@@ -617,4 +617,48 @@ details[open] > summary::before { transform: rotate(90deg); }
   }
 }
 
+/* ── Stepper controls for Section Count ─────────────────────────────────────── */
+.section-count-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.stepper-btn {
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+  touch-action: manipulation;
+  cursor: pointer;
+  border-radius: var(--radius-sm, 4px);
+}
+
+#section-count {
+  width: 60px;
+  min-height: 44px;
+  height: 44px;
+  text-align: center;
+  font-size: 1.05rem;
+  font-weight: 600;
+  padding: 0.25rem 0.5rem;
+  box-sizing: border-box;
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+#section-count::-webkit-outer-spin-button,
+#section-count::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
 
