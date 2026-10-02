@@ -304,7 +304,15 @@ def test_full_flow_second_syllabus(client):
 
 def _setup_blueprint_session(client, monkeypatch=None):
     if monkeypatch:
-        monkeypatch.setattr("backend.app.config.settings.LLM_PROVIDER", "groq")
+        monkeypatch.setenv("LLM_PROVIDER", "groq")
+        monkeypatch.setenv("LLM_API_KEY", "test-key")
+        monkeypatch.setenv("LLM_MODEL", "test-model")
+        monkeypatch.setenv("LLM_BASE_URL", "https://api.groq.com/openai/v1")
+        for target in ("backend.app.config.settings", "backend.ai.llm_client.settings"):
+            monkeypatch.setattr(f"{target}.LLM_PROVIDER", "groq")
+            monkeypatch.setattr(f"{target}.LLM_API_KEY", "test-key")
+            monkeypatch.setattr(f"{target}.LLM_MODEL", "test-model")
+            monkeypatch.setattr(f"{target}.LLM_BASE_URL", "https://api.groq.com/openai/v1")
     with open("data/sample/syllabus.txt", "rb") as f:
         client.post("/upload", data={"file": (f, "syllabus.txt"), "subject": "Operating Systems"}, follow_redirects=True)
     bp = {
@@ -456,9 +464,9 @@ def test_strip_marks_from_text_unit():
         assert strip_marks_from_text(raw) == expected
 
 
-def test_generation_strips_marks_from_llm_output(client):
+def test_generation_strips_marks_from_llm_output(client, monkeypatch):
     """Verify that if LLM returns '(5 marks)' inside text, it is stripped before saving and assembling."""
-    _setup_blueprint_session(client)
+    _setup_blueprint_session(client, monkeypatch)
 
     dirty_llm_response = (
         "Explain the fundamental mechanism of process scheduling in an operating system. (5 marks)"
