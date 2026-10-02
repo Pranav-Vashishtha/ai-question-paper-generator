@@ -135,13 +135,13 @@ var _defaultSectionCount = {{ [blueprint_draft.get('sections', []) | length, uni
 
   <!-- ── Section configuration ─────────────────────────────────────────── -->
   <div class="card">
-    <div class="card-title" style="display:flex;align-items:center;gap:1rem">
+    <div class="card-title" style="display:flex;align-items:center;gap:1rem;flex-wrap:wrap;">
       📋 Section Configuration
-      <div class="form-group" style="margin:0;display:flex;align-items:center;gap:.5rem">
+      <div class="form-group" style="margin:0;display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;">
         <label style="text-transform:none;font-size:.85rem;color:var(--text-muted);margin:0">Sections:</label>
         <input type="number" id="section-count" min="1" max="30"
           value="{{ [blueprint_draft.get('sections', []) | length, units | length, 1] | max }}"
-          style="width:70px" oninput="syncSectionCount()">
+          style="width:70px;max-width:100%" oninput="syncSectionCount()">
       </div>
     </div>
     <div id="sections-container">

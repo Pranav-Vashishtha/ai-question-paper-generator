@@ -61,8 +61,8 @@
           <span class="badge" style="background:rgba(46,204,113,0.15);color:#2ecc71;border:1px solid rgba(46,204,113,0.3);font-size:0.72rem;">LLM generated</span>
           {% endif %}
         </td>
-        <td style="padding:0.85rem 1.2rem;text-align:right;white-space:nowrap;">
-          <div style="display:inline-flex;gap:0.35rem;align-items:center;">
+        <td class="actions-cell" style="padding:0.85rem 1.2rem;text-align:right;">
+          <div class="row-actions">
             <a href="{{ url_for('saved_papers.view_paper', paper_id=p.id) }}" class="btn btn-secondary btn-sm" title="View details">👁 View</a>
             <a href="{{ url_for('saved_papers.download_saved_paper', paper_id=p.id, fmt='pdf') }}" class="btn btn-secondary btn-sm" title="Download PDF">PDF</a>
             <a href="{{ url_for('saved_papers.download_saved_paper', paper_id=p.id, fmt='docx') }}" class="btn btn-secondary btn-sm" title="Download DOCX">DOCX</a>

@@ -24,7 +24,7 @@
     Upload a <code>.csv</code> file (max 1 MB, up to 1,000 rows). Columns supported:
     <code>question_text</code>, <code>marks</code>, <code>question_type</code>, <code>subject</code>, <code>topic</code>, <code>unit</code>, <code>difficulty</code>, <code>bloom_level</code>, <code>options</code> (for MCQ, pipe-separated like <code>A|B|C|D</code>), <code>correct_answer</code>, <code>explanation</code>.
   </p>
-  <form action="{{ url_for('questions.import_csv') }}" method="POST" enctype="multipart/form-data" class="row-2" style="align-items:flex-end;gap:1rem">
+  <form action="{{ url_for('questions.import_csv') }}" method="POST" enctype="multipart/form-data" class="row-2" style="align-items:flex-end;gap:1rem;flex-wrap:wrap;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="form-group" style="margin:0;flex:1">
       <label for="csv-file">Choose CSV File</label>
