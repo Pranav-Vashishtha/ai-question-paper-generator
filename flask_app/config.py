@@ -29,7 +29,8 @@ class FlaskConfig:
     ALLOWED_EXTENSIONS: frozenset[str] = frozenset({"txt", "pdf", "docx"})
     UPLOAD_TEMP_DIR: Path = _PROJECT_ROOT / "data" / "uploads"
 
-    # ── File-based session store ──────────────────────────────────────────────
+    # ── Session store configuration ───────────────────────────────────────────
+    SESSION_STORE_BACKEND: str = os.getenv("SESSION_STORE_BACKEND", "db").lower().strip()
     SESSION_FILE_DIR: Path = _PROJECT_ROOT / "data" / "sessions"
     SESSION_TTL_SECONDS: int = 7200  # 2 hours
 
@@ -62,3 +63,5 @@ class TestingConfig(FlaskConfig):
     SESSION_FILE_DIR: Path = _PROJECT_ROOT / "data" / "test_sessions"
     UPLOAD_TEMP_DIR: Path = _PROJECT_ROOT / "data" / "test_uploads"
     SESSION_COOKIE_SECURE: bool = False
+    # Ensure tests always use local SQLite, never external database URL
+    DATABASE_URL: str = os.getenv("TEST_DATABASE_URL", "sqlite:///./question_paper.db")

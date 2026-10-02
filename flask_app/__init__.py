@@ -31,6 +31,7 @@ def create_app(config_class: type = FlaskConfig) -> Flask:
                 db_url,
                 connect_args={"check_same_thread": False} if db_url.startswith("sqlite") else {},
                 pool_pre_ping=True,
+                pool_recycle=300,
                 future=True,
             )
             set_engine(target_engine)
@@ -43,11 +44,19 @@ def create_app(config_class: type = FlaskConfig) -> Flask:
         if p:
             Path(p).mkdir(parents=True, exist_ok=True)
 
-    # File-based session store
-    store = SessionStore(
-        app.config["SESSION_FILE_DIR"],
-        app.config["SESSION_TTL_SECONDS"],
-    )
+    # Session store (DB-backed default with file-backed fallback via SESSION_STORE_BACKEND="file")
+    backend_choice = str(app.config.get("SESSION_STORE_BACKEND", "db")).lower().strip()
+    if backend_choice == "file":
+        store = SessionStore(
+            app.config["SESSION_FILE_DIR"],
+            app.config["SESSION_TTL_SECONDS"],
+        )
+    else:
+        from flask_app.session_store import DbSessionStore
+        store = DbSessionStore(
+            session_factory=None,
+            ttl_seconds=app.config["SESSION_TTL_SECONDS"],
+        )
     app.session_store = store  # type: ignore[attr-defined]
 
     # Session ID & Owner ID — set once per browser, stored in signed HttpOnly cookie
@@ -68,9 +77,12 @@ def create_app(config_class: type = FlaskConfig) -> Flask:
     def _periodic_cleanup() -> None:
         _req_counter[0] += 1
         if _req_counter[0] % 100 == 0:
-            removed = store.cleanup()
-            if removed:
-                app.logger.info("Session cleanup: removed %d expired file(s)", removed)
+            try:
+                removed = store.cleanup()
+                if removed:
+                    app.logger.info("Session cleanup: removed %d expired session(s)", removed)
+            except Exception as exc:
+                app.logger.error("Session cleanup failed: %s", exc)
 
     # ── Workflow state & CSRF — injected into every template ─────────────────
     @app.context_processor
@@ -78,9 +90,13 @@ def create_app(config_class: type = FlaskConfig) -> Flask:
         sid = session.get("sid", "")
         has_syllabus = has_blueprint = has_paper = False
         if sid:
-            has_syllabus = bool(store.get(sid, "syllabus"))
-            has_blueprint = bool(store.get(sid, "blueprint"))
-            has_paper = bool(store.get(sid, "assembled_paper"))
+            try:
+                data = store.get_all(sid)
+                has_syllabus = bool(data.get("syllabus"))
+                has_blueprint = bool(data.get("blueprint"))
+                has_paper = bool(data.get("assembled_paper"))
+            except Exception as exc:
+                app.logger.error("Workflow state injection error: %s", exc)
         return {
             "csrf_token": session.get("csrf_token", ""),
             "workflow": {

@@ -1410,7 +1410,8 @@ def test_reset_session_clears_active_paper_and_redirects(client, app):
 
 def test_session_store_path_strictly_rejects_non_hex_sid(app):
     """SessionStore._path() must reject any non-hex SID with ValueError without character filtering."""
-    store = app.session_store
+    from flask_app.session_store import SessionStore
+    store = app.session_store if hasattr(app.session_store, "_path") else SessionStore(app.config["SESSION_FILE_DIR"])
     p = store._path("0123456789abcdefABCDEF")
     assert p.name == "0123456789abcdefABCDEF.json"
 
@@ -1426,7 +1427,8 @@ def test_session_store_path_strictly_rejects_non_hex_sid(app):
 
 def test_session_store_write_raw_retries_on_permission_error(app, monkeypatch):
     """SessionStore._write_raw retries os.replace up to 3 times, 50ms apart, on PermissionError."""
-    store = app.session_store
+    from flask_app.session_store import SessionStore
+    store = app.session_store if hasattr(app.session_store, "_path") else SessionStore(app.config["SESSION_FILE_DIR"])
     sid = "0123456789abcdef"
 
     sleep_calls = []
@@ -2223,6 +2225,131 @@ def test_upload_preview_renders_for_cbse_six_units_shape(client, app):
     r3 = client.get("/upload/preview")
     assert r3.status_code == 200
     assert "Computer Systems and Organisation" in r3.text
+
+
+# ── 22. Database-backed Workflow Sessions (DbSessionStore) ───────────────────
+
+def test_db_session_store_state_persists_across_requests(client, app):
+    """Workflow state in DbSessionStore persists across multiple client requests."""
+    client.get("/")
+    with client.session_transaction() as sess:
+        sid = sess["sid"]
+
+    app.session_store.put(sid, "blueprint_draft", {"subject": "Physics", "total_marks": 50})
+    r = client.get("/blueprint")
+    assert r.status_code in (200, 302)
+    assert app.session_store.get(sid, "blueprint_draft")["subject"] == "Physics"
+
+
+def test_db_session_store_expired_rows_rejected_and_cleaned(app):
+    """Expired workflow_sessions rows are rejected on read and removed by cleanup()."""
+    from datetime import datetime, timedelta, timezone
+    from backend.app.db.models import WorkflowSession
+    from backend.app.db.session import SessionLocal
+
+    store = app.session_store
+    sid = "aabbccddeeff00112233445566778899"
+    past = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=10)
+    with SessionLocal() as db:
+        db.query(WorkflowSession).filter(WorkflowSession.sid == sid).delete()
+        db.add(WorkflowSession(sid=sid, data='{"foo": "bar"}', expires_at=past))
+        db.commit()
+
+    assert store.get(sid, "foo") is None
+
+    sid2 = "112233445566778899aabbccddeeff00"
+    with SessionLocal() as db:
+        db.query(WorkflowSession).filter(WorkflowSession.sid == sid2).delete()
+        db.add(WorkflowSession(sid=sid2, data='{"baz": 123}', expires_at=past))
+        db.commit()
+
+    cleaned = store.cleanup()
+    assert cleaned >= 1
+    with SessionLocal() as db:
+        assert db.query(WorkflowSession).filter(WorkflowSession.sid == sid2).first() is None
+
+
+def test_db_session_store_clients_are_isolated(app):
+    """Two different clients (distinct SIDs) have isolated session state."""
+    store = app.session_store
+    sid_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    sid_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+    store.put(sid_a, "unit_choice", [1, 2])
+    store.put(sid_b, "unit_choice", [3, 4])
+
+    assert store.get(sid_a, "unit_choice") == [1, 2]
+    assert store.get(sid_b, "unit_choice") == [3, 4]
+
+    store.clear(sid_a)
+    assert store.get(sid_a, "unit_choice") is None
+    assert store.get(sid_b, "unit_choice") == [3, 4]
+    store.clear(sid_b)
+
+
+def test_db_session_owner_id_and_saved_papers_scoping_unchanged(client):
+    """Browser cookie owner_id and saved papers scoping are preserved with DB sessions."""
+    r = client.get("/")
+    assert r.status_code == 200
+    with client.session_transaction() as sess:
+        owner_id = sess.get("owner_id")
+        assert owner_id is not None
+        assert len(owner_id) == 32
+
+    r_saved = client.get("/saved-papers")
+    assert r_saved.status_code == 200
+    assert "Saved Papers" in r_saved.text
+
+
+def test_db_session_store_db_failure_no_raw_trace(client, monkeypatch):
+    """When the DB connection fails, DbSessionStore logs gracefully and status is 200 or 302 (never 500)."""
+    from sqlalchemy.exc import OperationalError
+
+    def broken_get_session(*args, **kwargs):
+        raise OperationalError("SELECT 1", {}, Exception("Connection refused"))
+
+    monkeypatch.setattr("flask_app.session_store.DbSessionStore._get_session", broken_get_session)
+    r = client.get("/")
+    assert r.status_code in (200, 302)
+    assert r.status_code != 500
+    assert "Traceback (most recent call last)" not in r.text
+
+
+def test_db_session_store_failed_read_does_not_overwrite(app, monkeypatch):
+    """A failed read followed by put must abort and NOT overwrite existing stored data."""
+    store = app.session_store
+    sid = "0123456789abcdef0123456789abcdef"
+
+    # Write initial data to DB
+    store.put(sid, "key1", "original_value")
+    assert store.get(sid, "key1") == "original_value"
+
+    # Simulate read failure (e.g. DB error or corrupt JSON)
+    monkeypatch.setattr(store, "_read_raw", lambda s: None)
+    store.put(sid, "key2", "new_value")
+
+    # Restore read and verify original data wasn't wiped or replaced with just key2
+    monkeypatch.undo()
+    assert store.get(sid, "key1") == "original_value"
+    assert store.get(sid, "key2") is None
+    store.clear(sid)
+
+
+def test_db_session_store_second_instance_reads_data(app):
+    """A second DbSessionStore instance reads data written by the first."""
+    from flask_app.session_store import DbSessionStore
+    store1 = app.session_store
+    store2 = DbSessionStore(ttl_seconds=app.config["SESSION_TTL_SECONDS"])
+    sid = "fedcba9876543210fedcba9876543210"
+
+    store1.put(sid, "shared_key", "hello_from_1")
+    assert store2.get(sid, "shared_key") == "hello_from_1"
+
+    store2.put(sid, "shared_key_2", "hello_from_2")
+    assert store1.get(sid, "shared_key_2") == "hello_from_2"
+    store1.clear(sid)
+
+
 
 
 

@@ -97,3 +97,12 @@ class Paper(Base):
     fallback_used = Column(Boolean, default=False)
     payload = Column(JSON, default=dict)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class WorkflowSession(Base):
+    __tablename__ = "workflow_sessions"
+
+    sid = Column(String(64), primary_key=True)
+    data = Column(Text, default="{}")
+    expires_at = Column(DateTime, nullable=False, index=True)
+
