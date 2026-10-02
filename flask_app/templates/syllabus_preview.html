@@ -9,7 +9,7 @@
 {% set units      = syllabus.units or [] %}
 {% set objectives = syllabus.learning_objectives or [] %}
 {% set n_topics   = namespace(count=0) %}
-{% for u in units %}{% set n_topics.count = n_topics.count + (u.topics|length) %}{% endfor %}
+{% for u in units %}{% set n_topics.count = n_topics.count + ((u.topics or [])|length) %}{% endfor %}
 
 <div class="metrics">
   <div class="metric"><div class="metric-value">{{ units|length }}</div><div class="metric-label">Units Detected</div></div>
@@ -44,30 +44,41 @@
 
   {% for unit in units %}
   {% set idx = loop.index0 %}
+  {% set u_topics = unit.topics or [] %}
   {% set is_selected = (selected_units is none) or (idx in selected_units) %}
   <div class="card" style="margin-bottom: 1rem;">
     <div style="display: flex; align-items: flex-start; gap: 0.75rem; margin-bottom: 0.5rem;">
       <input type="checkbox" id="unit-cb-{{ idx }}" name="selected_units" value="{{ idx }}" class="unit-select-checkbox" {% if is_selected %}checked{% endif %} style="margin-top: 0.25rem; width: 1.15rem; height: 1.15rem; cursor: pointer;" onchange="updateSelectedCount(); onUnitToggle({{ idx }}, this.checked)">
       <label for="unit-cb-{{ idx }}" style="flex: 1; cursor: pointer; margin-bottom: 0;">
         <span style="font-weight: 600;">Unit {{ loop.index }}: {{ unit.name | e }}</span>
-        <small style="color: var(--text-muted); margin-left: 0.5rem;">({{ unit.topics|length }} topic{{ 's' if unit.topics|length != 1 else '' }})</small>
+        <small style="color: var(--text-muted); margin-left: 0.5rem;">({{ u_topics|length }} topic{{ 's' if u_topics|length != 1 else '' }})</small>
         {% if unit.description %}
           <p style="margin: 0.35rem 0 0 0; font-size: 0.85rem; font-style: italic; color: var(--text-muted);">{{ unit.description | e }}</p>
         {% endif %}
       </label>
     </div>
 
-    {% if unit.topics %}
+    {% if u_topics %}
       <div style="padding-left: 1.9rem; margin-top: 0.5rem;">
         <div style="font-size: 0.8rem; font-weight: 600; color: var(--text-muted); margin-bottom: 0.35rem;">Topics:</div>
         <ul style="list-style: none; padding-left: 0; margin: 0;">
-          {% for t in unit.topics %}
+          {% for t in u_topics %}
           {% set t_idx = loop.index0 %}
-          {% set is_t_selected = (selected_topics is none) or (selected_topics.get(idx|string) is none and selected_topics.get(idx) is none) or (t_idx in (selected_topics.get(idx|string) or selected_topics.get(idx) or [])) %}
+          {% set is_t_selected = true %}
+          {% if selected_topics is not none %}
+            {% if selected_topics is mapping %}
+              {% set u_sel = selected_topics.get(idx|string) or selected_topics.get(idx) %}
+              {% set is_t_selected = (u_sel is none) or (t_idx in u_sel) %}
+            {% elif selected_topics is iterable and selected_topics is not string %}
+              {% set item_code_1 = idx|string ~ '_' ~ t_idx|string %}
+              {% set item_code_2 = idx|string ~ ':' ~ t_idx|string %}
+              {% set is_t_selected = (item_code_1 in selected_topics) or (item_code_2 in selected_topics) %}
+            {% endif %}
+          {% endif %}
           <li style="margin-bottom: 0.35rem;">
             <label style="display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; cursor: pointer;">
               <input type="checkbox" name="selected_topics" value="{{ idx }}_{{ t_idx }}" class="topic-select-checkbox topic-unit-{{ idx }}" {% if is_t_selected %}checked{% endif %} style="width: 1rem; height: 1rem; cursor: pointer;" onchange="onTopicToggle({{ idx }})">
-              <span>{{ t | e }}</span>
+              <span>{{ t | string | e }}</span>
             </label>
           </li>
           {% endfor %}
@@ -80,7 +91,7 @@
   {% endfor %}
 
   {% set assigned = [] %}
-  {% for u in units %}{% for t in u.topics %}{% if assigned.append(t) %}{% endif %}{% endfor %}{% endfor %}
+  {% for u in units %}{% for t in (u.topics or []) %}{% set _t_str = t if t is string else t|string %}{% if assigned.append(_t_str) %}{% endif %}{% endfor %}{% endfor %}
   {% set unassigned = all_topics | reject('in', assigned) | list %}
   {% if unassigned %}
   <details style="margin-bottom: 1.5rem;">

@@ -55,6 +55,8 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
     current_unit: dict[str, object] | None = None
     detected_subject: str = ""
     current_section: str = "unit"
+    prev_line: str = ""
+    open_bullet: bool = False
 
     for line in lines:
         unit_match = re.match(
@@ -68,6 +70,8 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
             current_unit = {"name": unit_name, "description": [], "topics": []}
             parsed_units.append(current_unit)
             current_section = "unit"
+            open_bullet = False
+            prev_line = line
             continue
 
         if NON_CONTENT_HEADER_PATTERN.match(line) or STRICT_NON_CONTENT_HEADER_PATTERN.match(line):
@@ -83,6 +87,8 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
                     learning_objectives.append(val)
             else:
                 current_section = "ignore"
+            open_bullet = False
+            prev_line = line
             continue
 
         subject_match = re.match(
@@ -93,6 +99,7 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
         if subject_match:
             if not detected_subject:
                 detected_subject = subject_match.group(1).strip()
+            prev_line = line
             continue
 
         label_match = re.match(
@@ -105,6 +112,7 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
             value = value.strip()
             if not value:
                 current_section = "topics"
+                prev_line = line
                 continue
             normalized_label = label.lower()
             if normalized_label.startswith("topic"):
@@ -117,19 +125,27 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
                 subtopics.append(value)
                 if current_unit is not None:
                     current_unit["topics"].append(value)
+            prev_line = line
             continue
 
-        # Treat any non-unit heading ending with ":" as ignore mode
-        if line.endswith(":") and len(line) < 120 and not line.startswith(("-", "*", "•")):
-            current_section = "ignore"
-            continue
+        if any(b in line for b in ("●", "•")):
+            open_bullet = True
+
+        # Treat any non-unit heading ending with ":" as ignore mode, unless continuing a bullet paragraph or previous line ended with comma
+        if line.endswith(":") and len(line) < 120 and not line.startswith(("-", "*", "•", "●")):
+            if not (prev_line.endswith(",") or open_bullet):
+                current_section = "ignore"
+                open_bullet = False
+                prev_line = line
+                continue
 
         # Skip all content lines while inside an ignored section until next unit header resumes normal parsing
         if current_section == "ignore":
+            prev_line = line
             continue
 
         bullet_match = re.match(r"^(?:[-*•]|\d+[.)])\s+(.+)$", line)
-        if bullet_match:
+        if bullet_match and not re.search(r"[●•]", bullet_match.group(1)):
             value = bullet_match.group(1).strip()
             if current_section == "objectives":
                 learning_objectives.append(value)
@@ -139,6 +155,7 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
                     current_unit["topics"].append(value)
                 else:
                     unassigned_topics.append(value)
+            prev_line = line
             continue
 
         if current_unit is None:
@@ -149,6 +166,7 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
                 learning_objectives.append(line)
             else:
                 current_unit["description"].append(line)
+        prev_line = line
 
     final_subject = subject.strip() or detected_subject.strip()
 
@@ -164,6 +182,35 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
         first_unit_topics.extend(topic for topic in unassigned_topics if topic not in first_unit_topics)
 
     for unit in parsed_units:
+        desc_text = " ".join(unit["description"]) if isinstance(unit.get("description"), list) else str(unit.get("description", ""))
+        if re.search(r"[●•]", desc_text):
+            # Split description on "●" and "•" (not commas)
+            segments = re.split(r"[●•]", desc_text)
+            extracted_topics: list[str] = []
+            for seg in segments:
+                seg_clean = seg.strip()
+                if not seg_clean or len(seg_clean) < 3:
+                    continue
+                # For each segment, the topic is the text before the first ":" (trimmed, max ~80 chars), or the whole segment if there is no colon
+                if ":" in seg_clean:
+                    topic_candidate = seg_clean.split(":", 1)[0].strip()
+                else:
+                    topic_candidate = seg_clean.strip()
+                topic_candidate = topic_candidate[:80].rstrip(".;:-").strip()
+                if topic_candidate and len(topic_candidate) >= 3:
+                    if topic_candidate not in extracted_topics:
+                        extracted_topics.append(topic_candidate)
+                    if seg_clean not in subtopics:
+                        subtopics.append(seg_clean)
+            if extracted_topics:
+                unit["topics"] = extracted_topics
+
+        # If a unit still has no topics after that, use the unit name as its single topic
+        if not unit["topics"]:
+            unit_name = str(unit.get("name", "")).strip()
+            if unit_name:
+                unit["topics"].append(unit_name)
+
         for topic in unit["topics"]:
             if topic not in topics:
                 topics.append(topic)

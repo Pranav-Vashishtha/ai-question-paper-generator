@@ -141,11 +141,59 @@ def upload_preview():
         return redirect(url_for("syllabus.upload_form"))
     selected_units = store.get(sid, "selected_units")
     selected_topics = store.get(sid, "selected_topics")
-    return render_template("syllabus_preview.html",
-                           syllabus=syllabus,
-                           selected_units=selected_units,
-                           selected_topics=selected_topics,
-                           has_blueprint=bool(store.get(sid, "blueprint")))
+
+    # Sanitize units and ensure topics are strictly string lists
+    if isinstance(syllabus, dict):
+        raw_units = syllabus.get("units") or []
+        clean_units = []
+        for u in raw_units:
+            if isinstance(u, dict):
+                u_copy = dict(u)
+                raw_topics = u_copy.get("topics") or []
+                u_copy["topics"] = [
+                    str(t.get("name", t) if isinstance(t, dict) else t).strip()
+                    for t in raw_topics
+                    if str(t.get("name", t) if isinstance(t, dict) else t).strip()
+                ]
+                clean_units.append(u_copy)
+            else:
+                clean_units.append({"name": str(u), "topics": [], "description": ""})
+        syllabus["units"] = clean_units
+        raw_topics = syllabus.get("topics") or []
+        syllabus["topics"] = [
+            str(t.get("name", t) if isinstance(t, dict) else t).strip()
+            for t in raw_topics
+            if str(t.get("name", t) if isinstance(t, dict) else t).strip()
+        ]
+
+    # Normalize selected_topics to dict mapping str(u_idx) -> list[int] for template safety
+    normalized_selected_topics = None
+    if isinstance(selected_topics, dict):
+        normalized_selected_topics = {}
+        for k, v in selected_topics.items():
+            if isinstance(v, list):
+                normalized_selected_topics[str(k)] = [int(x) for x in v if str(x).isdigit()]
+            elif isinstance(v, (int, str)) and str(v).isdigit():
+                normalized_selected_topics[str(k)] = [int(v)]
+    elif isinstance(selected_topics, (list, tuple, set)):
+        normalized_selected_topics = {}
+        for item in selected_topics:
+            if isinstance(item, str) and any(d in item for d in ("_", ":", ".")):
+                delim = "_" if "_" in item else (":" if ":" in item else ".")
+                parts = item.split(delim, 1)
+                u_str, t_str = parts[0].strip(), parts[1].strip()
+                if u_str.isdigit() and t_str.isdigit():
+                    normalized_selected_topics.setdefault(u_str, []).append(int(t_str))
+            elif isinstance(item, int):
+                normalized_selected_topics.setdefault(str(item), []).append(item)
+
+    return render_template(
+        "syllabus_preview.html",
+        syllabus=syllabus,
+        selected_units=selected_units,
+        selected_topics=normalized_selected_topics if normalized_selected_topics is not None else selected_topics,
+        has_blueprint=bool(store.get(sid, "blueprint")),
+    )
 
 
 @bp.post("/upload/select-units")

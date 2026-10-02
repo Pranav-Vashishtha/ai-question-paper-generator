@@ -2162,6 +2162,51 @@ def test_selected_topics_cleared_on_unit_change_and_new_upload(client, app):
     assert app.session_store.get(sid, "selected_topics") is None
 
 
+def test_upload_preview_renders_for_cbse_six_units_shape(client, app):
+    """/upload/preview renders 200 for any shape of units, including units with zero topics,
+    string topic values, and different shapes of selected_topics (None, list, dict)."""
+    sid = "cbfe001122334455"
+    cbse_syllabus = {
+        "subject": "COMPUTER SCIENCE",
+        "units": [
+            {"name": "Computer Systems and Organisation", "description": "Desc 1", "topics": ["Learning Outcomes"]},
+            {"name": "Computational Thinking and Programming - I", "description": "Desc 2", "topics": []},
+            {"name": "Society, Law and Ethics", "description": "Desc 3", "topics": []},
+            {"name": "Computational Thinking and Programming - 2", "description": "Desc 4", "topics": []},
+            {"name": "Computer Networks", "description": "Desc 5", "topics": []},
+            {"name": "Database Management", "description": "Desc 6", "topics": []},
+        ],
+        "topics": ["Learning Outcomes"],
+        "subtopics": [],
+        "learning_objectives": [],
+        "raw_text": "Sample text",
+    }
+    app.session_store.put(sid, "syllabus", cbse_syllabus)
+
+    with client.session_transaction() as sess:
+        sess["sid"] = sid
+
+    # 1. Test render with selected_topics as None
+    r1 = client.get("/upload/preview")
+    assert r1.status_code == 200
+    assert "Computer Systems and Organisation" in r1.text
+    assert "Database Management" in r1.text
+    assert "No specific topics detected." in r1.text
+
+    # 2. Test render when selected_topics is a list (which previously caused 500)
+    app.session_store.put(sid, "selected_topics", ["0_0"])
+    r2 = client.get("/upload/preview")
+    assert r2.status_code == 200
+    assert "Computer Systems and Organisation" in r2.text
+
+    # 3. Test render when selected_topics is a dict
+    app.session_store.put(sid, "selected_topics", {"0": [0]})
+    r3 = client.get("/upload/preview")
+    assert r3.status_code == 200
+    assert "Computer Systems and Organisation" in r3.text
+
+
+
 
 
 

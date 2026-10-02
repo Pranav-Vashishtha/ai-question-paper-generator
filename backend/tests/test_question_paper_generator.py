@@ -1410,6 +1410,90 @@ def test_parser_non_content_split_patterns() -> None:
     assert res.units[1].topics == ["Paging", "Segmentation"]
 
 
+def test_parser_cbse_inline_bullets_extraction() -> None:
+    """Text shaped like CBSE syllabus with inline bullets extracts topics before colons,
+    and falls back to unit name as single topic when a unit has no topics."""
+    from backend.app.ai.services.syllabus_parser import parse_syllabus_text
+
+    text = (
+        "Unit 1: Computer Systems and Organisation\n"
+        "● Basic Computer Organisation: Introduction to computer system, hardware "
+        "● Types of Software: System software "
+        "● Boolean Logic: NOT, AND, OR\n"
+        "\n"
+        "Unit 2: Computational Thinking\n"
+        "This unit covers basic algorithmic principles without bullet points.\n"
+    )
+
+    res = parse_syllabus_text(text)
+    assert len(res.units) == 2
+
+    # Expect 3 topics: "Basic Computer Organisation", "Types of Software", "Boolean Logic"
+    assert res.units[0].name == "Computer Systems and Organisation"
+    assert res.units[0].topics == [
+        "Basic Computer Organisation",
+        "Types of Software",
+        "Boolean Logic",
+    ]
+
+    # Unit 2 still has no topics after split -> uses unit name as its single topic
+    assert res.units[1].name == "Computational Thinking"
+    assert res.units[1].topics == ["Computational Thinking"]
+
+
+def test_parser_three_bullet_segments_in_one_line_expecting_three_topics() -> None:
+    """Parser with three '●' segments in one line expects three topics."""
+    from backend.app.ai.services.syllabus_parser import parse_syllabus_text
+
+    text = (
+        "Unit 1: Computer Systems and Organisation\n"
+        "● Basic Computer Organisation: Introduction to computer system, hardware "
+        "● Types of Software: System software "
+        "● Boolean Logic: NOT, AND, OR\n"
+    )
+
+    res = parse_syllabus_text(text)
+    assert len(res.units) == 1
+    assert res.units[0].topics == [
+        "Basic Computer Organisation",
+        "Types of Software",
+        "Boolean Logic",
+    ]
+
+
+def test_parser_bullet_paragraph_continuation_with_colon_line() -> None:
+    """A unit's '●' paragraph continuation over 2-3 lines (including a line ending with ':')
+    is not cut off into ignore mode, and all bullets become topics."""
+    from backend.app.ai.services.syllabus_parser import parse_syllabus_text
+
+    text = (
+        "Unit 2: Computational Thinking and Programming\n"
+        "● Introduction to Problem-solving: Steps for Problem-solving (Analyzing the problem,\n"
+        "developing an algorithm, coding, testing, and debugging), representation of\n"
+        "algorithms using flowchart and pseudocode, decomposition\n"
+        "● Familiarization with the basics of Python programming: Introduction to Python,\n"
+        "Features of Python, executing a simple \"hello world\" program, execution modes:\n"
+        "interactive mode and script mode, Python character set, Python tokens\n"
+        "● Knowledge of data types: Number(integer, floating point), boolean, sequence\n"
+        "● Operators: arithmetic operators, relational operators, logical operators\n"
+    )
+
+    res = parse_syllabus_text(text)
+    assert len(res.units) == 1
+    u = res.units[0]
+    assert u.name == "Computational Thinking and Programming"
+    assert len(u.topics) == 4
+    assert u.topics == [
+        "Introduction to Problem-solving",
+        "Familiarization with the basics of Python programming",
+        "Knowledge of data types",
+        "Operators",
+    ]
+
+
+
+
+
 
 
 
