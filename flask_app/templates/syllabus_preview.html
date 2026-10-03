@@ -48,8 +48,10 @@
     <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAll(false)">Clear All</button>
     <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAllTopicsVisibility(true)">Expand All Topics</button>
     <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAllTopicsVisibility(false)">Collapse All Topics</button>
-    <span id="units-selected-count" style="font-size: 0.85rem; color: var(--text-muted); margin-left: 0.25rem;"></span>
-    <button type="button" class="btn btn-secondary btn-sm" onclick="openEditModal()" style="margin-left: auto; border-color: var(--accent); color: var(--accent); cursor: pointer;">✏️ Edit Syllabus</button>
+    <div style="margin-left: auto; display: flex; align-items: center; gap: 0.5rem;">
+      <small style="color: var(--warning, #f39c12); font-size: 0.8rem;">⚠️ Saving edits resets selections and blueprint.</small>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="openEditModal()" style="border-color: var(--accent); color: var(--accent); cursor: pointer;">✏️ Edit Syllabus</button>
+    </div>
   </div>
 
   {% for unit in units %}

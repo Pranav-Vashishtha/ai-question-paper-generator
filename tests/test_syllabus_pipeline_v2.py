@@ -351,7 +351,7 @@ def test_fallback_parses_multiboard_units():
     assert path.exists()
     res = parse_document(path, use_llm=False)
     assert len(res.units) == 4
-    assert res.parse_method == "fallback"
+    assert res.parse_method in ("basic", "fallback")
     unit_names = [u.name for u in res.units]
     assert any("Programming Fundamentals" in n for n in unit_names)
     assert any("Object-Oriented Principles" in n for n in unit_names)
@@ -365,7 +365,7 @@ def test_fallback_parses_markdown_headings():
     assert path.exists()
     res = parse_document(path, use_llm=False)
     assert len(res.units) == 3
-    assert res.parse_method == "fallback"
+    assert res.parse_method in ("basic", "fallback")
     assert "Linear Data Structures" in res.units[0].name
     assert "Non-Linear Data Structures" in res.units[1].name
     assert "Algorithm Analysis and Sorting" in res.units[2].name
@@ -377,7 +377,7 @@ def test_fallback_parses_arabic_numbered_units():
     assert path.exists()
     res = parse_document(path, use_llm=False)
     assert len(res.units) == 3
-    assert res.parse_method == "fallback"
+    assert res.parse_method in ("basic", "fallback")
     assert "Software Engineering Concepts" in res.units[0].name
     assert "Testing and Quality Assurance" in res.units[1].name
     assert "DevOps and Deployment" in res.units[2].name
@@ -389,7 +389,7 @@ def test_fallback_parses_cbse_physics_fixture():
     if path.exists():
         res = parse_document(path, use_llm=False)
         assert len(res.units) >= 10
-        assert res.parse_method == "fallback"
+        assert res.parse_method in ("basic", "fallback")
         # First real unit has Physical World and Measurements
         u0 = res.units[0]
         assert "Physical World and Measurements" in u0.name
@@ -406,12 +406,12 @@ def test_fallback_parses_cbse_chemistry_and_cs_fixtures():
         chem_res = parse_document(chem_p, use_llm=False)
         assert len(chem_res.units) == 19
         assert len(chem_res.topics) >= 130
-        assert chem_res.parse_method == "fallback"
+        assert chem_res.parse_method in ("basic", "fallback")
     if cs_p.exists():
         cs_res = parse_document(cs_p, use_llm=False)
         assert len(cs_res.units) == 6
         assert len(cs_res.topics) >= 45
-        assert cs_res.parse_method == "fallback"
+        assert cs_res.parse_method in ("basic", "fallback")
 
 
 # ── Route Integration ────────────────────────────────────────────────────────
@@ -712,4 +712,164 @@ def test_edit_syllabus_server_side_validation_and_ownership(app):
         headers={"X-CSRFToken": csrf_token},
     )
     assert resp.status_code == 403
+
+
+def test_syllabus_ai_parse_flag_disabled_by_default(monkeypatch: pytest.MonkeyPatch):
+    """When SYLLABUS_AI_PARSE is '0' (default), skip LLM entirely, return parse_method='basic', and cache it."""
+    import hashlib
+    from backend.app.db.syllabus_cache import get_cached_syllabus
+    from backend.app.db.models import SyllabusParseCache
+    from backend.app.db.session import SessionLocal
+
+    monkeypatch.setenv("SYLLABUS_AI_PARSE", "0")
+
+    def fail_if_llm_called(*args, **kwargs):
+        raise AssertionError("LLM should not be called when SYLLABUS_AI_PARSE is '0'")
+
+    monkeypatch.setattr("backend.app.ai.services.syllabus_llm_parser._call_groq_llm", fail_if_llm_called)
+
+    sample_text = "Unit 1: Foundations\nTopic A: Intro to Systems.\nTopic B: Hardware Basics."
+    text_hash = hashlib.sha256(sample_text.encode("utf-8")).hexdigest()
+
+    with SessionLocal() as db:
+        db.query(SyllabusParseCache).filter(SyllabusParseCache.key == text_hash).delete()
+        db.commit()
+
+    res, method, g_time = parse_syllabus(sample_text, subject="CS", use_llm=True)
+    assert method == "basic"
+    assert res.parse_method == "basic"
+    assert len(res.units) >= 1
+
+    # Verify cache stores basic parse
+    cached = get_cached_syllabus(text_hash)
+    assert cached is not None
+    cached_data, cached_method = cached
+    assert cached_method == "basic"
+
+
+def test_invented_topic_is_dropped_by_grounding():
+    """Grounding strictly checks against document text; invented or hallucinated topics are dropped."""
+    source_text = (
+        "Unit 1: Some Basic Concepts of Chemistry\n"
+        "Importance of Chemistry, Nature of Matter, Properties of Matter and their Measurement, "
+        "Uncertainty in Measurement, Laws of Chemical Combination, Dalton's Atomic Theory, "
+        "Atomic and Molecular Masses, Mole Concept and Molar Masses."
+    )
+
+    candidate_units = [
+        {
+            "name": "Some Basic Concepts of Chemistry",
+            "topics": [
+                "Importance of Chemistry",
+                "Nature of Matter",
+                "Hess's Law of Constant Heat Summation",  # invented topic not in source_text!
+                "Laws of Chemical Combination",
+                "Mole Concept and Molar Masses",
+            ],
+        }
+    ]
+
+    grounded_units, _ = validate_and_ground_units(source_text, candidate_units)
+    assert len(grounded_units) == 1
+    unit_topics = grounded_units[0].topics
+
+    # Real topics survive
+    assert "Importance of Chemistry" in unit_topics
+    assert "Nature of Matter" in unit_topics
+    assert "Laws of Chemical Combination" in unit_topics
+
+    # Invented topic is strictly dropped!
+    assert "Hess's Law of Constant Heat Summation" not in unit_topics
+    assert not any("hess" in t.lower() for t in unit_topics)
+
+
+def test_edit_syllabus_preserves_same_topic_in_multiple_units_and_clears_stale_indices(app):
+    """Editing multiple units with identical topic names preserves both without dropping, and clears stale indices."""
+    client = app.test_client()
+    client.get("/")
+    sid = "e" * 32
+
+    with client.session_transaction() as sess:
+        sess["sid"] = sid
+        csrf_token = sess["csrf_token"]
+
+    app.session_store.put(sid, "syllabus", {
+        "subject": "Mathematics",
+        "units": [{"name": "Old", "topics": []}],
+    })
+    app.session_store.put(sid, "selected_units", [0, 99])  # stale indices
+    app.session_store.put(sid, "selected_topics", {"0": [0], "99": [0]})  # stale indices
+    app.session_store.put(sid, "blueprint", {"dummy": 1})
+
+    payload = [
+        {"name": "Unit 1: Discrete Math", "topics": ["Calculus", "Logic"]},
+        {"name": "Unit 2: Applied Math", "topics": ["Calculus", "Probability"]},
+    ]
+
+    resp = client.post(
+        "/upload/edit-syllabus",
+        json={"units": payload},
+        headers={"X-CSRFToken": csrf_token},
+    )
+    assert resp.status_code == 200
+
+    updated = app.session_store.get(sid, "syllabus")
+    assert len(updated["units"]) == 2
+    # Neither unit dropped the shared topic 'Calculus'
+    assert "Calculus" in updated["units"][0]["topics"]
+    assert "Calculus" in updated["units"][1]["topics"]
+
+    # Selections and blueprint are completely reset (no stale indices)
+    assert app.session_store.get(sid, "selected_units") is None
+    assert app.session_store.get(sid, "selected_topics") is None
+    assert app.session_store.get(sid, "blueprint") is None
+
+
+def test_topic_name_shortening_rules_and_parentheses() -> None:
+    """Topics <= 120 chars stay whole. Longer topics cut at word boundary before open parens with ellipsis."""
+    from backend.app.ai.services.syllabus_parser import _format_topic_name, parse_syllabus_text
+
+    # String 1: <= 120 chars -> stays whole
+    s1 = "Introduction to files, types of files (Text file, Binary file, CSV file), relative and absolute paths"
+    assert len(s1) <= 120
+    assert _format_topic_name(s1) == s1
+
+    # String 2: short version <= 120 chars -> stays whole
+    s2_short = "Network devices (Modem, Ethernet card, WIFI card)"
+    assert len(s2_short) <= 120
+    assert _format_topic_name(s2_short) == s2_short
+
+    # String 2: long version > 120 chars -> cuts before '(' and becomes 'Network devices…'
+    s2_long = (
+        "Network devices (Modem, Ethernet card, RJ45, Repeater, Hub, Switch, "
+        "Gateway, WIFI card, NIC, Router, Bridge, Access Point, Bluetooth, Firewall, Modulator)"
+    )
+    assert len(s2_long) > 120
+    assert _format_topic_name(s2_long) == "Network devices…"
+
+    # Verify extraction inside unit
+    sample_unit = f"""
+    Unit 1: Computer Systems
+    ● {s1}
+    ● {s2_long}
+    """
+    res = parse_syllabus_text(sample_unit)
+    assert res.units[0].topics[0] == s1
+    assert res.units[0].topics[1] == "Network devices…"
+
+
+def test_physics_class_prefixes_on_real_upload_fixture() -> None:
+    """Real upload Physics fixture with Roman restart at Unit I labels Class XI (1-10) and Class XII (11-19)."""
+    from backend.app.ai.services.syllabus_parser import parse_document
+
+    path = Path("tests/fixtures/syllabi/physics_cbse.txt")
+    assert path.exists()
+    res = parse_document(path, use_llm=False)
+    assert len(res.units) == 19
+    assert res.units[0].name == "Class XI – Physical World and Measurements"
+    assert res.units[9].name == "Class XI – Oscillations and Waves"
+    assert res.units[10].name == "Class XII – Electrostatics"
+    assert res.units[18].name == "Class XII – Electronic Devices"
+
+
 

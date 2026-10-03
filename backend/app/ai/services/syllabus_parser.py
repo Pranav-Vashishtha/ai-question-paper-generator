@@ -55,6 +55,10 @@ CLASS_HEADER_PATTERN = re.compile(
 ROMAN_NUMERALS_20 = (
     r"XX|XIX|XVIII|XVII|XVI|XV|XIV|XIII|XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I"
 )
+ROMAN_TO_INT = {
+    "I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8, "IX": 9, "X": 10,
+    "XI": 11, "XII": 12, "XIII": 13, "XIV": 14, "XV": 15, "XVI": 16, "XVII": 17, "XVIII": 18, "XIX": 19, "XX": 20,
+}
 VALID_NUMERAL_TOKEN = rf"(?:{ROMAN_NUMERALS_20}|\d+|[A-D])"
 
 
@@ -101,16 +105,18 @@ def _format_topic_name(raw_topic: str) -> str:
         if cand and len(cand) >= 3:
             raw_topic = cand
     topic = raw_topic.rstrip(".;:-").strip()
-    if len(topic) <= 100:
+    if len(topic) <= 120:
         return topic
-    shortened = topic[:100]
+    shortened = topic[:120]
     last_space = shortened.rfind(" ")
-    if last_space > 30:
-        shortened = shortened[:last_space].rstrip(",;:- ")
+    if last_space > 0:
+        shortened = shortened[:last_space]
+    shortened = shortened.rstrip(",;:- ")
     if shortened.count("(") > shortened.count(")"):
         paren_idx = shortened.rfind("(")
-        if paren_idx > 20:
-            shortened = shortened[:paren_idx].rstrip(",;:- ")
+        if paren_idx > 0:
+            shortened = shortened[:paren_idx]
+        shortened = shortened.rstrip(",;:- ")
     return shortened.rstrip(",;:- ") + "…"
 
 
@@ -197,6 +203,7 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
                 "main_content": [],
                 "topics": [],
                 "class": current_class,
+                "numeral": (number or "").strip().upper(),
             }
             parsed_units.append(current_unit)
             current_section = "unit"
@@ -319,6 +326,29 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
 
     final_subject = subject.strip() or detected_subject.strip()
 
+    parsed_units = [u for u in parsed_units if not _is_marks_table_pseudo_unit(u)]
+
+    has_xi_xii_title = bool(re.search(r"\b(?:class\s*)?xi\s*[-–—]\s*xii\b", text[:3000], re.I))
+    if has_xi_xii_title and len(detected_classes) < 2:
+        max_numeral_val = 0
+        restart_idx = None
+        for idx, u in enumerate(parsed_units):
+            numeral = str(u.get("numeral", "")).strip().upper()
+            val = ROMAN_TO_INT.get(numeral, 0)
+            if val == 1 and max_numeral_val >= 10:
+                restart_idx = idx
+                break
+            if val > max_numeral_val:
+                max_numeral_val = val
+
+        if restart_idx is not None:
+            for idx in range(restart_idx):
+                parsed_units[idx]["class"] = "Class XI"
+            for idx in range(restart_idx, len(parsed_units)):
+                parsed_units[idx]["class"] = "Class XII"
+            detected_classes.add("Class XI")
+            detected_classes.add("Class XII")
+
     has_multiple_classes = len(detected_classes) >= 2
 
     for unit in parsed_units:
@@ -383,8 +413,6 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
             if topic not in topics:
                 topics.append(topic)
 
-    parsed_units = [u for u in parsed_units if not _is_marks_table_pseudo_unit(u)]
-
     if not parsed_units:
         fallback_topics = unassigned_topics or topics
         parsed_units.append({
@@ -418,22 +446,7 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
 
 
 def parse_document(path: str | Path, use_llm: bool = False) -> SyllabusParseResult:
-    file_path = Path(path)
-    subject = file_path.stem.replace("_", " ").title()
-    try:
-        from backend.app.ai.services.syllabus_extractor import extract_and_clean_syllabus
-        text = extract_and_clean_syllabus(file_path)
-    except Exception:
-        text = ""
-
-    if use_llm and text:
-        from backend.app.ai.services.syllabus_llm_parser import parse_syllabus_with_llm
-        llm_res, method, _ = parse_syllabus_with_llm(text, subject=subject)
-        if llm_res is not None:
-            return llm_res
-
-    res = parse_syllabus_text(text, subject=subject)
-    res.parse_method = "fallback"
+    res, _, _ = parse_syllabus(path, use_llm=use_llm)
     return res
 
 
@@ -448,13 +461,20 @@ def parse_syllabus(
       3. Stage 3: Deterministic Hardened Fallback Parser
     Returns (result, parse_method, grounding_seconds).
     """
+    import os
+    import hashlib
     import time
+    from backend.app.config import settings
     from backend.app.ai.services.syllabus_extractor import (
         extract_and_clean_syllabus,
         prune_non_syllabus_sections,
         _clean_page_lines,
     )
-    from backend.app.ai.services.syllabus_llm_parser import parse_syllabus_with_llm
+    from backend.app.db.syllabus_cache import get_cached_syllabus, set_cached_syllabus
+
+    ai_flag = os.getenv("SYLLABUS_AI_PARSE", getattr(settings, "SYLLABUS_AI_PARSE", "0"))
+    ai_enabled = str(ai_flag).strip().lower() in {"1", "true", "yes", "on"}
+    effective_use_llm = bool(use_llm and ai_enabled)
 
     t0 = time.monotonic()
     cleaned_text = ""
@@ -475,13 +495,33 @@ def parse_syllabus(
         cleaned_text = prune_non_syllabus_sections("\n".join(_clean_page_lines(raw_text)))
 
     grounding_time = 0.0
+    text_hash = hashlib.sha256(cleaned_text.encode("utf-8")).hexdigest()
 
-    if use_llm and cleaned_text:
+    # Cache lookup (works for both basic and AI parses)
+    cached = get_cached_syllabus(text_hash)
+    if cached is not None:
+        cached_data, cached_method = cached
+        res = SyllabusParseResult(**cached_data)
+        res.parse_method = cached_method
+        return res, cached_method, 0.0
+
+    if effective_use_llm and cleaned_text:
+        from backend.app.ai.services.syllabus_llm_parser import parse_syllabus_with_llm
         llm_res, method, g_time = parse_syllabus_with_llm(cleaned_text, subject=subject, wall_clock_start=t0)
         grounding_time = g_time
         if llm_res is not None:
             return llm_res, method, grounding_time
+        fallback_res = parse_syllabus_text(cleaned_text, subject=subject)
+        fallback_res.parse_method = "fallback"
+        return fallback_res, "fallback", grounding_time
 
-    fallback_res = parse_syllabus_text(cleaned_text, subject=subject)
-    fallback_res.parse_method = "fallback"
-    return fallback_res, "fallback", grounding_time
+    # SYLLABUS_AI_PARSE off / disabled: skip LLM entirely, parse_method="basic"
+    basic_res = parse_syllabus_text(cleaned_text, subject=subject)
+    basic_res.parse_method = "basic"
+    set_cached_syllabus(
+        text_hash,
+        subject=subject or "Syllabus",
+        parse_result=basic_res.model_dump(),
+        parse_method="basic",
+    )
+    return basic_res, "basic", 0.0

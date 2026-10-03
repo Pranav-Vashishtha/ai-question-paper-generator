@@ -51,6 +51,7 @@ class FlaskConfig:
     LLM_MAX_RETRIES: int = int(os.getenv("LLM_MAX_RETRIES", "1"))
     LLM_TIMEOUT: float = float(os.getenv("LLM_TIMEOUT", "20.0"))
     LLM_MIN_INTERVAL: float = float(os.getenv("LLM_MIN_INTERVAL", "2.0"))
+    SYLLABUS_AI_PARSE: str = os.getenv("SYLLABUS_AI_PARSE", "0")
     _raw_db = os.getenv("DATABASE_URL", "sqlite:///./question_paper.db").strip()
     DATABASE_URL: str = ("postgresql://" + _raw_db[len("postgres://"):]) if _raw_db.startswith("postgres://") else _raw_db
 
