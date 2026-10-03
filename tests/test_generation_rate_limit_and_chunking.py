@@ -316,8 +316,25 @@ def test_generation_source_metadata_tags() -> None:
     assert questions[0].metadata["generation_source"] == "fallback"
     assert questions[0].metadata["used_local_fallback"] is True
 
+    # Test LLM path
+    class FakeLLM:
+        used_fallback = False
+        rate_limited = False
+        circuit_breaker_tripped = False
 
-def test_chunked_generation_with_time_limit() -> None:
+        def generate_text(self, prompt, **kwargs):
+            return "Explain CPU process scheduling mechanisms."
+
+    with mock.patch("backend.ai.hybrid_engine.get_llm_client", return_value=FakeLLM()):
+        llm_questions = generate_question_batch(req)
+
+    assert len(llm_questions) == 1
+    assert llm_questions[0].source == "hybrid"
+    assert llm_questions[0].metadata["generation_source"] == "llm"
+    assert llm_questions[0].metadata["used_local_fallback"] is False
+
+
+def test_chunked_generation_with_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     """generate_question_batch stops when max_wall_clock_seconds reached and returns partial batch."""
     req = QuestionGenerationRequest(
         subject="Computer Science",
@@ -336,27 +353,40 @@ def test_chunked_generation_with_time_limit() -> None:
         existing_questions=[],
     )
 
-    class DelayLLMClient(LocalFallbackLLMClient):
-        def generate_text(self, prompt, **kwargs):
-            time.sleep(0.05)
-            return "Explain the concept of P in Unit 1."
+    clock = [100.0]
+    monkeypatch.setattr("time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("backend.ai.hybrid_engine.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("time.sleep", lambda s: None)
 
-    # First chunk with small time budget generates 1 or 2 questions
+    class ControlledTimeLLMClient(LocalFallbackLLMClient):
+        def generate_text(self, prompt, **kwargs):
+            clock[0] += 5.0
+            return f"Distinct question on topic: {prompt[:35]}"
+
+    fake_client = ControlledTimeLLMClient()
+    monkeypatch.setattr("backend.ai.hybrid_engine.get_llm_client", lambda: fake_client)
+
+    # First chunk with 7.0s budget: slot 1 starts at 0s, takes 5s -> elapsed 5s < 7s;
+    # slot 2 starts at 5s, takes 5s -> elapsed 10s >= 7s. Stops after 2 questions.
     chunk1 = generate_question_batch(
         req,
-        max_wall_clock_seconds=0.06,
+        max_wall_clock_seconds=7.0,
     )
-    assert len(chunk1) >= 1
+    assert len(chunk1) == 2
     assert len(chunk1) < 4
 
     # Second chunk resumes with existing questions and completes the batch
     chunk2 = generate_question_batch(
         req,
         existing_generated=chunk1,
-        max_wall_clock_seconds=10.0,
+        max_wall_clock_seconds=20.0,
     )
     assert len(chunk2) == 4
     assert chunk2[0].id == chunk1[0].id
+    assert chunk2[1].id == chunk1[1].id
+    # Assert all 4 questions are unique (no duplicates)
+    assert len({q.id for q in chunk2}) == 4
+    assert len({q.question_text for q in chunk2}) == 4
 
 
 def test_regenerate_fallback_questions_touches_only_fallback() -> None:
@@ -530,8 +560,9 @@ def test_cancel_during_min_interval_sleep_stops_within_2s() -> None:
     t = threading.Thread(target=trigger_cancel)
     t.start()
 
-    with pytest.raises(GenerationCancelledError):
-        client.generate_text("test prompt", check_cancelled=cancel_check)
+    with mock.patch("backend.ai.llm_client.requests.post"):
+        with pytest.raises(GenerationCancelledError):
+            client.generate_text("test prompt", check_cancelled=cancel_check)
 
     duration = time.monotonic() - start
     t.join()
@@ -615,9 +646,10 @@ def test_cancel_during_retry_backup_flow() -> None:
         call_count += 1
         return call_count > 1
 
-    updated, retried, succeeded = regenerate_fallback_questions(
-        questions, blueprint, syllabus, check_cancelled=cancel_after_one
-    )
+    with mock.patch("backend.ai.hybrid_engine.get_llm_client", return_value=LocalFallbackLLMClient()):
+        updated, retried, succeeded = regenerate_fallback_questions(
+            questions, blueprint, syllabus, check_cancelled=cancel_after_one
+        )
     # Stopped early because cancelled
     assert retried <= 2
 
