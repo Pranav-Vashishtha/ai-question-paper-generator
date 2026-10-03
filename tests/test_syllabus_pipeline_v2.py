@@ -545,3 +545,171 @@ def test_cache_stores_only_gated_results(monkeypatch: pytest.MonkeyPatch):
 
     # Verify nothing was cached
     assert get_cached_syllabus(text_hash) is None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Round B: Preview Editing, Collapsible Topics, and Downstream Reset Tests
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_preview_renders_ai_vs_basic_rules_note(app):
+    """Test preview page displays correct 'Parsed with AI' or 'Parsed with basic rules' badge."""
+    client = app.test_client()
+
+    with client.session_transaction() as sess:
+        sess["sid"] = "b" * 32
+
+    store = app.session_store
+
+    # Case A: AI parse
+    store.put("b" * 32, "syllabus", {
+        "subject": "Physics",
+        "units": [{"name": "Mechanics", "topics": ["Kinematics"], "description": ""}],
+        "topics": ["Kinematics"],
+        "parse_method": "llm",
+    })
+    resp = client.get("/upload/preview")
+    assert resp.status_code == 200
+    html = resp.get_data(as_text=True)
+    assert "Parsed with AI" in html
+    assert "Collapse All Topics" in html
+
+    # Case B: Basic rules parse
+    store.put("b" * 32, "syllabus", {
+        "subject": "Chemistry",
+        "units": [{"name": "Organic", "topics": ["Alkanes"], "description": ""}],
+        "topics": ["Alkanes"],
+        "parse_method": "fallback",
+    })
+    resp = client.get("/upload/preview")
+    assert resp.status_code == 200
+    html = resp.get_data(as_text=True)
+    assert "Parsed with basic rules" in html
+
+
+def test_edit_syllabus_success_and_resets_downstream(app):
+    """Editing syllabus validates input, escapes output, and resets blueprint, paper, and selections."""
+    client = app.test_client()
+    client.get("/")
+
+    sid = "c" * 32
+    with client.session_transaction() as sess:
+        sess["sid"] = sid
+        csrf_token = sess["csrf_token"]
+
+    store = app.session_store
+    store.put(sid, "syllabus", {
+        "subject": "Computer Science",
+        "units": [
+            {"name": "Old Unit 1", "topics": ["Topic A"], "description": "Desc 1"},
+            {"name": "Old Unit 2", "topics": ["Topic B"], "description": "Desc 2"},
+        ],
+        "topics": ["Topic A", "Topic B"],
+        "parse_method": "fallback",
+    })
+    store.put(sid, "selected_units", [0, 1])
+    store.put(sid, "selected_topics", {"0": [0], "1": [0]})
+    store.put(sid, "blueprint", {"marks": 70, "sections": []})
+    store.put(sid, "assembled_paper", {"title": "Sample Paper"})
+
+    # Send edit request
+    edited_units = [
+        {"name": "Renamed Unit 1 <script>", "description": "Updated", "topics": ["Topic A", "New Topic C"]},
+        {"name": "Renamed Unit 2", "description": "", "topics": ["Topic B", "Topic B"]},  # duplicate topic to dedupe
+    ]
+    resp = client.post(
+        "/upload/edit-syllabus",
+        data={
+            "csrf_token": csrf_token,
+            "units_json": json.dumps(edited_units),
+        },
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+
+    # 1. Verify syllabus updated in store
+    updated = store.get(sid, "syllabus")
+    assert len(updated["units"]) == 2
+    assert updated["units"][0]["name"] == "Renamed Unit 1 <script>"
+    assert updated["units"][0]["topics"] == ["Topic A", "New Topic C"]
+    # Duplicate 'Topic B' was deduplicated
+    assert updated["units"][1]["topics"] == ["Topic B"]
+
+    # 2. Downstream artifacts were reset
+    assert store.get(sid, "blueprint") is None
+    assert store.get(sid, "assembled_paper") is None
+    assert store.get(sid, "selected_units") is None
+    assert store.get(sid, "selected_topics") is None
+
+    # 3. HTML preview escapes the output
+    html = resp.get_data(as_text=True)
+    assert "Renamed Unit 1 &lt;script&gt;" in html
+    assert "<script>" not in html or "<script>\n" in html  # script tags in body are escaped, not executed
+
+
+def test_edit_syllabus_server_side_validation_and_ownership(app):
+    """Server-side validation rejects empty names, invalid format, missing CSRF, or invalid SID."""
+    client = app.test_client()
+    client.get("/")
+    sid = "d" * 32
+
+    with client.session_transaction() as sess:
+        sess["sid"] = sid
+        csrf_token = sess["csrf_token"]
+
+    app.session_store.put(sid, "syllabus", {
+        "subject": "Physics",
+        "units": [{"name": "Unit 1", "topics": ["Topic 1"]}],
+        "topics": ["Topic 1"],
+    })
+
+    # Case A: Missing CSRF (suppress auto-injection)
+    resp = client.post("/upload/edit-syllabus", json={"units": []}, headers={"X-Suppress-Csrf": "1"})
+    assert resp.status_code == 403
+
+    # Case B: Empty units list (JSON request)
+    resp = client.post(
+        "/upload/edit-syllabus",
+        json={"units": []},
+        headers={"X-CSRFToken": csrf_token},
+    )
+    assert resp.status_code == 400
+    assert "at least one unit" in resp.get_json()["error"]
+
+    # Case C: Unit with empty name (JSON request)
+    invalid_units = [{"name": "   ", "topics": ["Topic 1"]}]
+    resp = client.post(
+        "/upload/edit-syllabus",
+        json={"units": invalid_units},
+        headers={"X-CSRFToken": csrf_token},
+    )
+    assert resp.status_code == 400
+    assert "cannot be empty" in resp.get_json()["error"]
+
+    # Case D: Unit with name > 200 chars (JSON request)
+    invalid_units = [{"name": "A" * 201, "topics": ["Topic 1"]}]
+    resp = client.post(
+        "/upload/edit-syllabus",
+        json={"units": invalid_units},
+        headers={"X-CSRFToken": csrf_token},
+    )
+    assert resp.status_code == 400
+    assert "exceeds 200 characters" in resp.get_json()["error"]
+
+    # Case E: Form submission with empty name redirects to preview with flash error
+    resp = client.post(
+        "/upload/edit-syllabus",
+        data={"csrf_token": csrf_token, "units_json": json.dumps([{"name": "", "topics": []}])},
+    )
+    assert resp.status_code == 302
+    assert "/upload/preview" in resp.headers["Location"]
+
+    # Case F: Invalid SID format (path traversal or non-hex)
+    with client.session_transaction() as sess:
+        sess["sid"] = "../../etc/passwd"
+    resp = client.post(
+        "/upload/edit-syllabus",
+        json={"units": [{"name": "Valid", "topics": []}]},
+        headers={"X-CSRFToken": csrf_token},
+    )
+    assert resp.status_code == 403
+

@@ -190,6 +190,12 @@ def _call_groq_llm(prompt: str, timeout: float) -> tuple[str, str, dict[str, Any
         _record_parsing_failure(permanent=True)
         resp.raise_for_status()
 
+    if resp.status_code == 429:
+        rl_headers = {k: v for k, v in resp.headers.items() if "ratelimit" in k.lower() or k.lower() == "retry-after"}
+        logger.warning("Groq rate limit 429 hit. RateLimit Headers: %s | Body: %s", rl_headers, resp.text)
+        _record_parsing_failure(permanent=False)
+        resp.raise_for_status()
+
     if resp.status_code >= 400:
         _record_parsing_failure(permanent=False)
         resp.raise_for_status()

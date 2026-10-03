@@ -6,7 +6,7 @@ import re
 import shutil
 from pathlib import Path
 
-from flask import (Blueprint, current_app, flash, redirect,
+from flask import (Blueprint, current_app, flash, jsonify, redirect,
                    render_template, request, url_for)
 from werkzeug.utils import secure_filename
 
@@ -382,4 +382,127 @@ def select_units():
             "selected_topics": validated_topics_dict if topics_submitted else None,
         })
     return redirect(url_for("blueprint.blueprint_form"))
+
+
+@bp.post("/upload/edit-syllabus")
+def edit_syllabus():
+    """
+    Round B: Edit syllabus units and topics directly on preview page.
+    Validates edits server-side, escapes output, ensures session ownership,
+    and resets downstream artifacts (blueprint, questions, paper, selections).
+    """
+    from flask_app.utils import validate_csrf
+    if not validate_csrf():
+        if request.is_json:
+            return jsonify({"error": "Invalid or missing CSRF token."}), 403
+        flash("Invalid or missing CSRF token.", "error")
+        return redirect(url_for("syllabus.upload_preview")), 403
+
+    sid = get_sid()
+    if not _valid_sid(sid):
+        if request.is_json:
+            return jsonify({"error": "Invalid session. Refresh and try again."}), 403
+        flash("Invalid session. Refresh and try again.", "error")
+        return redirect(url_for("syllabus.upload_form"))
+
+    store = get_store()
+    syllabus = store.get(sid, "syllabus") if sid else None
+    if not syllabus:
+        if request.is_json:
+            return jsonify({"error": "No syllabus in session. Upload a file first."}), 400
+        flash("No syllabus in session. Upload a file first.", "info")
+        return redirect(url_for("syllabus.upload_form"))
+
+    def _err(msg: str, code: int = 400):
+        if request.is_json:
+            return jsonify({"error": msg}), code
+        flash(msg, "error")
+        return redirect(url_for("syllabus.upload_preview"))
+
+    raw_units = None
+    if request.is_json:
+        payload = request.get_json(silent=True) or {}
+        raw_units = payload.get("units")
+    else:
+        units_json = request.form.get("units_json")
+        if units_json:
+            try:
+                import json
+                raw_units = json.loads(units_json)
+            except Exception:
+                return _err("Invalid syllabus JSON format.")
+
+    if not isinstance(raw_units, list) or len(raw_units) == 0:
+        return _err("Syllabus must contain at least one unit.")
+
+    if len(raw_units) > 100:
+        return _err("Too many units (maximum 100).")
+
+    sanitized_units: list[dict[str, object]] = []
+    all_topics: list[str] = []
+
+    for i, u in enumerate(raw_units):
+        if not isinstance(u, dict):
+            return _err(f"Unit {i + 1} must be an object.")
+
+        name = str(u.get("name") or "").strip()
+        if not name:
+            return _err(f"Unit {i + 1} name cannot be empty.")
+        if len(name) > 200:
+            return _err(f"Unit {i + 1} name exceeds 200 characters.")
+
+        raw_topics = u.get("topics", [])
+        if not isinstance(raw_topics, list):
+            return _err(f"Topics for Unit '{name}' must be a list.")
+
+        sanitized_topics: list[str] = []
+        seen_topics: set[str] = set()
+        for t in raw_topics:
+            t_str = str(t.get("name", t) if isinstance(t, dict) else t).strip()
+            if not t_str:
+                continue
+            if len(t_str) > 200:
+                return _err(f"Topic '{t_str[:30]}...' in Unit '{name}' exceeds 200 characters.")
+            t_lower = t_str.lower()
+            if t_lower not in seen_topics:
+                seen_topics.add(t_lower)
+                sanitized_topics.append(t_str)
+                if t_str not in all_topics:
+                    all_topics.append(t_str)
+
+        sanitized_units.append({
+            "name": name,
+            "description": str(u.get("description") or "").strip()[:500],
+            "topics": sanitized_topics,
+        })
+
+    has_downstream = bool(store.get(sid, "blueprint") or store.get(sid, "assembled_paper"))
+    store.delete(
+        sid,
+        "blueprint",
+        "blueprint_draft",
+        "generated_questions",
+        "assembled_paper",
+        "export_artifacts_signature",
+        "selected_units",
+        "selected_topics",
+    )
+    if has_downstream:
+        flash("Syllabus updated: previous blueprint and paper were reset.", "info")
+    else:
+        flash("Syllabus updated successfully.", "success")
+
+    syllabus_copy = dict(syllabus)
+    syllabus_copy["units"] = sanitized_units
+    syllabus_copy["topics"] = all_topics
+    store.put(sid, "syllabus", syllabus_copy)
+
+    if request.is_json:
+        return jsonify({
+            "status": "ok",
+            "message": "Syllabus updated successfully.",
+            "units": sanitized_units,
+        })
+    return redirect(url_for("syllabus.upload_preview"))
+
 

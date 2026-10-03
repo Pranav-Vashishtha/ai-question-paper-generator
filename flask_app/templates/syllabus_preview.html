@@ -3,7 +3,14 @@
 
 {% block content %}
 <h1>📖 Parsed Syllabus</h1>
-<p style="margin-bottom:1rem">Subject: <strong>{{ syllabus.subject or "Unknown" }}</strong></p>
+<p style="margin-bottom:1rem; display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+  <span>Subject: <strong>{{ syllabus.subject or "Unknown" }}</strong></span>
+  {% if syllabus.parse_method == "llm" %}
+    <span class="badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.3); padding: 0.2rem 0.55rem; border-radius: 6px; font-size: 0.8rem; font-weight: 600;">🤖 Parsed with AI</span>
+  {% else %}
+    <span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.3); padding: 0.2rem 0.55rem; border-radius: 6px; font-size: 0.8rem; font-weight: 600;">📐 Parsed with basic rules</span>
+  {% endif %}
+</p>
 
 {% set all_topics = syllabus.topics or [] %}
 {% set units      = syllabus.units or [] %}
@@ -21,7 +28,7 @@
 <div class="card">
   <div class="card-title">🎯 Learning Objectives</div>
   <ul style="padding-left:1.2rem">
-    {% for obj in objectives %}<li style="margin-bottom:.25rem;font-size:.875rem">{{ obj }}</li>{% endfor %}
+    {% for obj in objectives %}<li style="margin-bottom:.25rem;font-size:.875rem">{{ obj | e }}</li>{% endfor %}
   </ul>
 </div>
 {% endif %}
@@ -39,23 +46,35 @@
   <div style="margin-bottom: 1rem; display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
     <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAll(true)">Select All</button>
     <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAll(false)">Clear All</button>
-    <span id="units-selected-count" style="font-size: 0.85rem; color: var(--text-muted); margin-left: 0.5rem;"></span>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAllTopicsVisibility(true)">Expand All Topics</button>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAllTopicsVisibility(false)">Collapse All Topics</button>
+    <span id="units-selected-count" style="font-size: 0.85rem; color: var(--text-muted); margin-left: 0.25rem;"></span>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="openEditModal()" style="margin-left: auto; border-color: var(--accent); color: var(--accent); cursor: pointer;">✏️ Edit Syllabus</button>
   </div>
 
   {% for unit in units %}
   {% set idx = loop.index0 %}
   {% set u_topics = unit.topics or [] %}
   {% set is_selected = (selected_units is none) or (idx in selected_units) %}
-  <div class="card" style="margin-bottom: 1rem;">
+  <div class="card unit-card" id="unit-card-{{ idx }}" style="margin-bottom: 1rem;">
     <div style="display: flex; align-items: flex-start; gap: 0.75rem; margin-bottom: 0.5rem;">
       <input type="checkbox" id="unit-cb-{{ idx }}" name="selected_units" value="{{ idx }}" class="unit-select-checkbox" {% if is_selected %}checked{% endif %} style="margin-top: 0.25rem; width: 1.25rem; height: 1.25rem; min-width: 20px; min-height: 20px; cursor: pointer;" onchange="updateSelectedCount(); onUnitToggle({{ idx }}, this.checked)">
-      <label for="unit-cb-{{ idx }}" style="flex: 1; cursor: pointer; margin-bottom: 0; min-height: 44px; display: flex; flex-direction: column; justify-content: center;">
-        <span style="font-weight: 600;">Unit {{ loop.index }}: {{ unit.name | e }}</span>
-        <small style="color: var(--text-muted); margin-left: 0.5rem;">({{ u_topics|length }} topic{{ 's' if u_topics|length != 1 else '' }})</small>
+      <div style="flex: 1; min-height: 44px; display: flex; flex-direction: column; justify-content: center;">
+        <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+          <label for="unit-cb-{{ idx }}" style="font-weight: 600; cursor: pointer; margin: 0; text-transform: none; font-size: 1rem; color: var(--text);">
+            Unit {{ loop.index }}: {{ unit.name | e }}
+          </label>
+          <small style="color: var(--text-muted);">({{ u_topics|length }} topic{{ 's' if u_topics|length != 1 else '' }})</small>
+          {% if u_topics %}
+            <button type="button" class="btn btn-secondary btn-sm toggle-topics-btn" id="toggle-btn-{{ idx }}" onclick="toggleUnitTopics({{ idx }})" style="padding: 0.15rem 0.5rem; font-size: 0.75rem; border-radius: 4px; margin-left: 0.25rem; cursor: pointer;">
+              ▼ Hide Topics
+            </button>
+          {% endif %}
+        </div>
         {% if unit.description %}
           <p style="margin: 0.35rem 0 0 0; font-size: 0.85rem; font-style: italic; color: var(--text-muted);">{{ unit.description | e }}</p>
         {% endif %}
-      </label>
+      </div>
     </div>
 
     {% if u_topics %}
@@ -117,10 +136,45 @@
     <a href="{{ url_for('blueprint.blueprint_form') }}" class="btn btn-primary">Continue to Blueprint ➔</a>
   </div>
 {% endif %}
+
+<!-- ── Edit Syllabus Modal ────────────────────────────────────────────────── -->
+<div id="editSyllabusModal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 9999; overflow-y: auto; padding: 2rem 1rem;">
+  <div class="card" style="max-width: 780px; margin: 0 auto; background: var(--card-bg); border: 1px solid var(--border); box-shadow: 0 10px 25px rgba(0,0,0,0.5);">
+    <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 1rem; border-bottom: 1px solid var(--border); padding-bottom: 0.75rem;">
+      <div>
+        <h2 style="margin: 0; font-size: 1.25rem;">✏️ Edit Syllabus Units &amp; Topics</h2>
+        <p style="margin: 0.25rem 0 0 0; font-size: 0.85rem; color: var(--text-muted);">
+          Add, rename, or remove units and topics. Saving will reset downstream blueprint and questions.
+        </p>
+      </div>
+      <button type="button" onclick="closeEditModal()" style="background: none; border: none; color: var(--text-muted); font-size: 1.5rem; cursor: pointer; line-height: 1;">&times;</button>
+    </div>
+
+    <form id="edit-syllabus-form" method="post" action="{{ url_for('syllabus.edit_syllabus') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="units_json" id="edit-units-json" value="">
+
+      <div id="edit-units-container" style="max-height: 60vh; overflow-y: auto; padding-right: 0.5rem; margin-bottom: 1rem;">
+        <!-- Dynamically rendered by JS -->
+      </div>
+
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; border-top: 1px solid var(--border); padding-top: 1rem; flex-wrap: wrap;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="addNewUnit()">+ Add New Unit</button>
+        <div style="display: flex; gap: 0.5rem;">
+          <button type="button" class="btn btn-secondary" onclick="closeEditModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary" onclick="submitEditForm(event)">Save Changes</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
 <script>
+// Initial units data payload for editing
+let editUnitsData = {{ (syllabus.units or []) | tojson }};
+
 function toggleAll(checked) {
   document.querySelectorAll('.unit-select-checkbox').forEach(function(cb) {
     cb.checked = checked;
@@ -128,6 +182,7 @@ function toggleAll(checked) {
   });
   updateSelectedCount();
 }
+
 function onUnitToggle(unitIdx, checked) {
   var container = document.getElementById('topics-container-' + unitIdx);
   if (container) {
@@ -143,6 +198,7 @@ function onUnitToggle(unitIdx, checked) {
   });
   updateSelectedCount();
 }
+
 function onTopicToggle(unitIdx) {
   var unitCb = document.getElementById('unit-cb-' + unitIdx);
   var anyChecked = Array.from(document.querySelectorAll('.topic-unit-' + unitIdx)).some(function(cb) { return cb.checked; });
@@ -151,6 +207,7 @@ function onTopicToggle(unitIdx) {
     onUnitToggle(unitIdx, true);
   }
 }
+
 function updateSelectedCount() {
   const allUnits = document.querySelectorAll('.unit-select-checkbox');
   const checkedUnits = document.querySelectorAll('.unit-select-checkbox:checked');
@@ -159,6 +216,166 @@ function updateSelectedCount() {
     label.textContent = `${checkedUnits.length} of ${allUnits.length} unit(s) selected`;
   }
 }
+
+function toggleUnitTopics(idx) {
+  const container = document.getElementById('topics-container-' + idx);
+  const btn = document.getElementById('toggle-btn-' + idx);
+  if (!container || !btn) return;
+  if (container.style.display === 'none') {
+    container.style.display = 'block';
+    btn.textContent = '▼ Hide Topics';
+  } else {
+    container.style.display = 'none';
+    btn.textContent = '▶ Show Topics';
+  }
+}
+
+function toggleAllTopicsVisibility(expand) {
+  document.querySelectorAll('.topics-indent').forEach(function(c) {
+    c.style.display = expand ? 'block' : 'none';
+  });
+  document.querySelectorAll('.toggle-topics-btn').forEach(function(btn) {
+    btn.textContent = expand ? '▼ Hide Topics' : '▶ Show Topics';
+  });
+}
+
+// ── Edit Syllabus Modal Functions ──────────────────────────────────────────
+function openEditModal() {
+  renderEditUnits();
+  document.getElementById('editSyllabusModal').style.display = 'block';
+}
+
+function closeEditModal() {
+  document.getElementById('editSyllabusModal').style.display = 'none';
+}
+
+function renderEditUnits() {
+  const container = document.getElementById('edit-units-container');
+  container.innerHTML = '';
+
+  editUnitsData.forEach((unit, uIdx) => {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.style.cssText = 'background: rgba(255,255,255,0.02); border: 1px solid var(--border); padding: 0.9rem; margin-bottom: 0.75rem;';
+
+    const header = document.createElement('div');
+    header.style.cssText = 'display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.5rem;';
+
+    const label = document.createElement('span');
+    label.style.cssText = 'font-weight: 600; font-size: 0.85rem; color: var(--text-muted);';
+    label.textContent = `Unit ${uIdx + 1}:`;
+    header.appendChild(label);
+
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.value = unit.name || '';
+    nameInput.style.cssText = 'flex: 1; padding: 0.4rem 0.6rem; border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 0.9rem;';
+    nameInput.placeholder = 'Unit Title';
+    nameInput.onchange = (e) => { unit.name = e.target.value.trim(); };
+    header.appendChild(nameInput);
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.className = 'btn btn-secondary btn-sm';
+    deleteBtn.style.cssText = 'color: #ef4444; border-color: rgba(239,68,68,0.3); padding: 0.2rem 0.5rem; font-size: 0.8rem; cursor: pointer;';
+    deleteBtn.textContent = '🗑️';
+    deleteBtn.title = 'Delete Unit';
+    deleteBtn.onclick = () => {
+      if (editUnitsData.length <= 1) {
+        alert('Syllabus must have at least one unit.');
+        return;
+      }
+      editUnitsData.splice(uIdx, 1);
+      renderEditUnits();
+    };
+    header.appendChild(deleteBtn);
+    card.appendChild(header);
+
+    // Topics list
+    const topicsBox = document.createElement('div');
+    topicsBox.style.cssText = 'padding-left: 1.5rem; margin-top: 0.5rem;';
+
+    const topicsWrap = document.createElement('div');
+    topicsWrap.style.cssText = 'display: flex; flex-wrap: wrap; gap: 0.35rem; margin-bottom: 0.5rem;';
+
+    (unit.topics || []).forEach((t, tIdx) => {
+      const pill = document.createElement('span');
+      pill.style.cssText = 'display: inline-flex; align-items: center; gap: 0.3rem; background: rgba(255,255,255,0.06); border: 1px solid var(--border); border-radius: 12px; padding: 0.2rem 0.5rem; font-size: 0.8rem; color: var(--text);';
+
+      const tSpan = document.createElement('span');
+      tSpan.textContent = typeof t === 'string' ? t : (t.name || JSON.stringify(t));
+      pill.appendChild(tSpan);
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.style.cssText = 'background: none; border: none; color: var(--text-muted); font-size: 1rem; cursor: pointer; line-height: 1; padding: 0;';
+      removeBtn.innerHTML = '&times;';
+      removeBtn.onclick = () => {
+        unit.topics.splice(tIdx, 1);
+        renderEditUnits();
+      };
+      pill.appendChild(removeBtn);
+      topicsWrap.appendChild(pill);
+    });
+    topicsBox.appendChild(topicsWrap);
+
+    // Add topic input row
+    const addRow = document.createElement('div');
+    addRow.style.cssText = 'display: flex; gap: 0.4rem;';
+
+    const addInput = document.createElement('input');
+    addInput.type = 'text';
+    addInput.placeholder = '+ Add topic...';
+    addInput.style.cssText = 'flex: 1; max-width: 300px; padding: 0.3rem 0.5rem; border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 0.8rem;';
+
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'btn btn-secondary btn-sm';
+    addBtn.textContent = 'Add';
+    addBtn.style.cssText = 'padding: 0.2rem 0.6rem; font-size: 0.8rem; cursor: pointer;';
+    const doAddTopic = () => {
+      const val = addInput.value.trim();
+      if (!val) return;
+      unit.topics = unit.topics || [];
+      if (!unit.topics.some(existing => (typeof existing === 'string' ? existing : existing.name).toLowerCase() === val.toLowerCase())) {
+        unit.topics.push(val);
+      }
+      renderEditUnits();
+    };
+    addBtn.onclick = doAddTopic;
+    addInput.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); doAddTopic(); } };
+
+    addRow.appendChild(addInput);
+    addRow.appendChild(addBtn);
+    topicsBox.appendChild(addRow);
+
+    card.appendChild(topicsBox);
+    container.appendChild(card);
+  });
+}
+
+function addNewUnit() {
+  editUnitsData.push({
+    name: `Unit ${editUnitsData.length + 1}`,
+    description: '',
+    topics: []
+  });
+  renderEditUnits();
+}
+
+function submitEditForm(event) {
+  // Validate units before submit
+  for (let i = 0; i < editUnitsData.length; i++) {
+    if (!editUnitsData[i].name || !editUnitsData[i].name.trim()) {
+      alert(`Unit ${i + 1} title cannot be empty.`);
+      event.preventDefault();
+      return;
+    }
+  }
+  document.getElementById('edit-units-json').value = JSON.stringify(editUnitsData);
+}
+
 document.addEventListener('DOMContentLoaded', updateSelectedCount);
 </script>
 {% endblock %}
+
