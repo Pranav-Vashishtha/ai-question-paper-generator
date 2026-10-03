@@ -1099,16 +1099,24 @@ def test_llm_rate_limiting_429_single_retry_then_breaker() -> None:
     mock_resp_429.status_code = 429
     mock_resp_429.headers = {}
 
+    clock = [1000.0]
+    slept = []
+    def fake_sleep(d):
+        slept.append(d)
+        clock[0] += d
+
     with patch("backend.ai.llm_client.requests.post", return_value=mock_resp_429) as mock_post:
-        with patch("backend.ai.llm_client.time.sleep") as mock_sleep:
-            res = client.generate_text("Generate a question on CPU scheduling.")
+        with patch("backend.ai.llm_client.time.sleep", side_effect=fake_sleep):
+            with patch("backend.ai.llm_client.time.time", side_effect=lambda: clock[0]):
+                res = client.generate_text("Generate a question on CPU scheduling.")
 
     # 1 initial + 1 retry = 2 total requests
     assert mock_post.call_count == 2
-    # Default backoff on attempt 0 is 2.0s
-    mock_sleep.assert_any_call(2.0)
+    # Default backoff on attempt 0 is 2.0s sliced into <=0.5s intervals for cancellation responsiveness
+    assert sum(slept) == 2.0
+    assert all(d <= 0.5 for d in slept)
     assert client.rate_limited is True
-    assert client.circuit_breaker_tripped is True
+    assert client.circuit_breaker_tripped is False
     assert client.used_fallback is True
     assert "Explain the concept of" in res
 
@@ -1131,13 +1139,21 @@ def test_llm_rate_limiting_honors_retry_after_header() -> None:
         "choices": [{"message": {"content": "What is the primary role of a short-term scheduler?"}}]
     }
 
+    clock = [1000.0]
+    slept = []
+    def fake_sleep(d):
+        slept.append(d)
+        clock[0] += d
+
     with patch("backend.ai.llm_client.requests.post", side_effect=[mock_resp_429, mock_resp_200]) as mock_post:
-        with patch("backend.ai.llm_client.time.sleep") as mock_sleep:
-            res = client.generate_text("Generate a question on CPU scheduling.")
+        with patch("backend.ai.llm_client.time.sleep", side_effect=fake_sleep):
+            with patch("backend.ai.llm_client.time.time", side_effect=lambda: clock[0]):
+                res = client.generate_text("Generate a question on CPU scheduling.")
 
     assert mock_post.call_count == 2
-    # Verify sleep honored Retry-After 7.5s
-    mock_sleep.assert_any_call(7.5)
+    # Verify sleep honored Retry-After 7.5s sliced into <=0.5s intervals for cancellation responsiveness
+    assert sum(slept) == 7.5
+    assert all(d <= 0.5 for d in slept)
     assert client.circuit_breaker_tripped is False
     assert res == "What is the primary role of a short-term scheduler?"
 
@@ -1166,7 +1182,7 @@ def test_llm_never_retries_401_or_404() -> None:
 
 
 def test_circuit_breaker_skips_llm_for_remaining_slots() -> None:
-    """After 429 rate limit trips circuit breaker, remaining slots in the run skip LLM calls."""
+    """After permanent failure trips circuit breaker, remaining slots in the run skip LLM calls."""
     from unittest.mock import MagicMock, patch
     from backend.ai.hybrid_engine import generate_question_batch
     from backend.ai.llm_client import OpenAICompatibleLLMClient
@@ -1174,9 +1190,8 @@ def test_circuit_breaker_skips_llm_for_remaining_slots() -> None:
 
     client = OpenAICompatibleLLMClient("groq", "test-key", "test-model", max_retries=1, min_interval=0.0)
 
-    mock_resp_429 = MagicMock()
-    mock_resp_429.status_code = 429
-    mock_resp_429.headers = {}
+    mock_resp_401 = MagicMock()
+    mock_resp_401.status_code = 401
 
     req = QuestionGenerationRequest(
         subject="Operating Systems",
@@ -1203,16 +1218,16 @@ def test_circuit_breaker_skips_llm_for_remaining_slots() -> None:
     )
 
     with patch("backend.ai.hybrid_engine.get_llm_client", return_value=client):
-        with patch("backend.ai.llm_client.requests.post", return_value=mock_resp_429) as mock_post:
+        with patch("backend.ai.llm_client.requests.post", return_value=mock_resp_401) as mock_post:
             with patch("backend.ai.llm_client.time.sleep"):
                 questions = generate_question_batch(req)
 
     assert len(questions) == 3
-    # Slot 1 made 2 calls (initial + 1 retry) and failed.
+    # Slot 1 made 1 call and tripped circuit breaker without retry.
     # Slots 2 and 3 must make 0 calls to LLM because circuit breaker is active!
-    assert mock_post.call_count == 2
+    assert mock_post.call_count == 1
+    assert client.circuit_breaker_tripped is True
     assert all(q.metadata.get("used_local_fallback") for q in questions)
-    assert all(q.metadata.get("rate_limited") for q in questions)
 
 
 def test_duplicate_avoidance_skipped_when_llm_failed() -> None:

@@ -15,21 +15,54 @@
   <a href="{{ url_for('syllabus.upload_form') }}" class="btn btn-primary">Upload Syllabus ➔</a>
 {% else %}
 
-  {% if fallback_used %}
+  <div id="gen-state-meta"
+       data-status="{{ (generation_state.status if generation_state else '') | e }}"
+       data-cancelled="{{ 'true' if (generation_state and generation_state.cancelled) else 'false' }}"
+       data-completed="{{ (generation_state.completed_count if generation_state else 0) }}"
+       data-total="{{ (generation_state.total_count if generation_state else 0) }}"></div>
+
+  {% if fallback_count and fallback_count > 0 %}
+  <div class="alert alert-warning" id="backup-retry-alert" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.75rem;padding:0.75rem 1rem;">
+    <div>
+      ⚠️ {{ fallback_message or "One or more questions used local fallback generation — the LLM provider was unavailable. Check server logs." }}
+      <div style="font-size:0.875rem;margin-top:0.25rem;opacity:0.9;">({{ fallback_count }} question{{ 's' if fallback_count != 1 else '' }} used the backup generator)</div>
+    </div>
+    <button type="button" id="retry-backup-btn" class="btn btn-secondary" style="min-height:44px;min-width:44px;padding:0.6rem 1.2rem;display:inline-flex;align-items:center;justify-content:center;font-weight:600;" onclick="retryBackupQuestions(this)">
+      🔄 Retry Backup Questions
+    </button>
+  </div>
+  {% elif fallback_used %}
   <div class="alert alert-warning">⚠️ {{ fallback_message or "One or more questions used local fallback generation — the LLM provider was unavailable. Check server logs." }}</div>
   {% endif %}
 
   <!-- ── Generate button ──────────────────────────────────────────────── -->
-  <div class="card">
+  <div class="card" id="generation-card">
     <div class="card-title">Generate Paper</div>
     <p style="margin-bottom:1rem">
       Blueprint: <strong>{{ blueprint.get('subject','?') }}</strong> ·
       {{ blueprint.get('sections', []) | length }} section(s) ·
       {{ blueprint.get('total_marks', '?') }} marks
     </p>
-    <button type="button" id="generate-btn" class="btn btn-primary" onclick="generatePaper()">
-      Generate, Validate &amp; Assemble Paper
-    </button>
+    <div style="display:flex;gap:0.75rem;align-items:center;flex-wrap:wrap;">
+      <button type="button" id="generate-btn" class="btn btn-primary" style="min-height:44px;padding:0.6rem 1.2rem;" onclick="generatePaper()">
+        Generate, Validate &amp; Assemble Paper
+      </button>
+      <button type="button" id="cancel-generate-btn" class="btn btn-secondary" style="min-height:44px;padding:0.6rem 1.2rem;display:none;" onclick="cancelGeneration()">
+        🛑 Cancel / Stop
+      </button>
+    </div>
+
+    <!-- Progress bar & status container -->
+    <div id="generate-progress-container" style="display:none;margin-top:1rem;width:100%;max-width:100%;box-sizing:border-box;">
+      <div style="display:flex;justify-content:space-between;font-size:0.875rem;margin-bottom:0.35rem;font-weight:600;">
+        <span id="generate-progress-label">Generating questions…</span>
+        <span id="generate-progress-text">0%</span>
+      </div>
+      <div style="width:100%;background:var(--border);border-radius:6px;height:12px;overflow:hidden;box-sizing:border-box;">
+        <div id="generate-progress-bar" style="width:0%;height:100%;background:var(--accent, #4f8ef7);transition:width 0.3s ease;"></div>
+      </div>
+    </div>
+
     <div id="generate-status" style="margin-top:.75rem"></div>
   </div>
 

@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     LLM_MAX_RETRIES: int = Field(default=1, validation_alias=AliasChoices("LLM_MAX_RETRIES"))
     LLM_TIMEOUT: float = Field(default=20.0, validation_alias=AliasChoices("LLM_TIMEOUT"))
     LLM_MIN_INTERVAL: float = Field(default=2.0, validation_alias=AliasChoices("LLM_MIN_INTERVAL"))
+    LLM_TPM_LIMIT: int = Field(default=6000, validation_alias=AliasChoices("LLM_TPM_LIMIT"))
     SYLLABUS_AI_PARSE: str = Field(default="0", validation_alias=AliasChoices("SYLLABUS_AI_PARSE"))
     DATABASE_URL: str = "sqlite:///./question_paper.db"
     PROJECT_ROOT: str = str(Path(__file__).resolve().parents[2])

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -13,6 +14,111 @@ from backend.app.config import settings
 logger = logging.getLogger(__name__)
 
 
+class GenerationCancelledError(Exception):
+    """Raised when question generation is cancelled during an LLM wait or call."""
+    pass
+
+
+class TokenPacer:
+    """Thread-safe, process-wide sliding 60-second window rate limiter for LLM tokens."""
+
+    def __init__(self, tpm_limit: int | None = None) -> None:
+        self.tpm_limit = tpm_limit if tpm_limit is not None else int(getattr(settings, "LLM_TPM_LIMIT", 6000))
+        self._lock = threading.Lock()
+        # List of [timestamp: float, token_count: int, reservation_id: str]
+        self._window: list[list[Any]] = []
+
+    def set_tpm_limit(self, limit: int) -> None:
+        with self._lock:
+            self.tpm_limit = limit
+
+    def _prune(self, now: float) -> None:
+        cutoff = now - 60.0
+        self._window = [entry for entry in self._window if entry[0] >= cutoff]
+
+    def current_tokens_used(self) -> int:
+        with self._lock:
+            self._prune(time.monotonic())
+            return sum(entry[1] for entry in self._window)
+
+    def wait_and_reserve(
+        self,
+        estimated_tokens: int,
+        max_wait_seconds: float = 30.0,
+        check_cancelled: Any | None = None,
+    ) -> str:
+        """
+        Wait until window has room for estimated_tokens within tpm_limit, then reserve them.
+        Returns a reservation_id. If wait times out, reserves anyway with warning.
+        Honours check_cancelled by sleeping in short slices (<= 0.5s) and raising GenerationCancelledError.
+        """
+        start_wait = time.monotonic()
+        reservation_id = f"res_{time.monotonic()}_{id(self)}_{len(self._window)}"
+
+        while True:
+            if check_cancelled and check_cancelled():
+                raise GenerationCancelledError("Generation cancelled during token pacing wait")
+
+            with self._lock:
+                now = time.monotonic()
+                self._prune(now)
+                current_total = sum(entry[1] for entry in self._window)
+
+                if current_total + estimated_tokens <= self.tpm_limit or not self._window:
+                    self._window.append([now, estimated_tokens, reservation_id])
+                    return reservation_id
+
+                oldest_ts = self._window[0][0]
+                sleep_needed = max(0.05, (oldest_ts + 60.0) - now + 0.05)
+
+            elapsed = time.monotonic() - start_wait
+            if elapsed >= max_wait_seconds:
+                logger.warning(
+                    "TokenPacer wait cap (%.1fs) reached waiting for %d tokens (current: %d, limit: %d). Proceeding.",
+                    max_wait_seconds,
+                    estimated_tokens,
+                    current_total,
+                    self.tpm_limit,
+                )
+                with self._lock:
+                    self._window.append([time.monotonic(), estimated_tokens, reservation_id])
+                return reservation_id
+
+            total_sleep = min(sleep_needed, 2.0, max(0.01, max_wait_seconds - elapsed))
+            rem_sleep = total_sleep
+            while rem_sleep > 0:
+                if check_cancelled and check_cancelled():
+                    raise GenerationCancelledError("Generation cancelled during token pacing wait")
+                step = min(rem_sleep, 0.5)
+                time.sleep(step)
+                rem_sleep -= step
+            if check_cancelled and check_cancelled():
+                raise GenerationCancelledError("Generation cancelled during token pacing wait")
+
+    def commit(self, reservation_id: str, real_tokens: int) -> None:
+        """Replace reserved token count with real usage."""
+        with self._lock:
+            self._prune(time.monotonic())
+            for entry in self._window:
+                if entry[2] == reservation_id:
+                    entry[1] = real_tokens
+                    return
+            if real_tokens > 0:
+                self._window.append([time.monotonic(), real_tokens, reservation_id])
+
+    def reset(self) -> None:
+        """Reset the token window (useful in tests)."""
+        with self._lock:
+            self._window.clear()
+
+
+GLOBAL_TOKEN_PACER = TokenPacer()
+
+
+def get_token_pacer() -> TokenPacer:
+    return GLOBAL_TOKEN_PACER
+
+
 class BaseLLMClient(ABC):
     """Abstract interface for model providers."""
 
@@ -21,7 +127,15 @@ class BaseLLMClient(ABC):
     rate_limited: bool = False
 
     @abstractmethod
-    def generate_text(self, prompt: str, *, system_prompt: str | None = None, temperature: float = 0.2) -> str:
+    def generate_text(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str | None = None,
+        temperature: float = 0.2,
+        max_tokens: int = 500,
+        check_cancelled: Any | None = None,
+    ) -> str:
         """Generate a text response from a prompt."""
 
 
@@ -40,7 +154,17 @@ class LocalFallbackLLMClient(BaseLLMClient):
             return "Generate a high-quality question for the provided syllabus topic."
         return path.read_text(encoding="utf-8")
 
-    def generate_text(self, prompt: str, *, system_prompt: str | None = None, temperature: float = 0.2) -> str:
+    def generate_text(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str | None = None,
+        temperature: float = 0.2,
+        max_tokens: int = 500,
+        check_cancelled: Any | None = None,
+    ) -> str:
+        if check_cancelled and check_cancelled():
+            raise GenerationCancelledError("Generation cancelled")
         topic = "topic"
         if "Topic:" in prompt:
             topic = prompt.split("Topic:", 1)[1].strip().splitlines()[0].strip()
@@ -64,6 +188,7 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
         max_retries: int | None = None,
         timeout: float | None = None,
         min_interval: float | None = None,
+        token_pacer: TokenPacer | None = None,
     ) -> None:
         self.provider = provider.lower()
         self.api_key = api_key
@@ -71,6 +196,7 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
         self.used_fallback = False
         self.circuit_breaker_tripped = False
         self.rate_limited = False
+        self.token_pacer = token_pacer if token_pacer is not None else GLOBAL_TOKEN_PACER
 
         self.max_retries = (
             max_retries if max_retries is not None else int(getattr(settings, "LLM_MAX_RETRIES", 1))
@@ -83,6 +209,7 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
             max(min_interval, configured_interval) if min_interval is not None else configured_interval
         )
         self._last_call_time = 0.0
+        self._reasoning_effort_supported: bool | None = None
 
         if base_url and base_url.strip():
             self.base_url = base_url.rstrip("/")
@@ -96,6 +223,13 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
         if self.provider and self.provider not in {"openai", "gemini", "google", "groq"} and not base_url:
             self.base_url = f"https://api.{self.provider}.com/v1"
 
+    def _supports_reasoning_effort(self) -> bool:
+        if self._reasoning_effort_supported is not None:
+            return self._reasoning_effort_supported
+        m = self.model.lower()
+        # Reasoning models or Groq endpoints supporting reasoning_effort
+        return any(k in m for k in ["o1", "o3", "r1", "reasoning", "deepseek-r1"]) or self.provider == "groq"
+
     def _extract_content(self, response_json: dict[str, Any]) -> str:
         choices = response_json.get("choices", [])
         if not choices:
@@ -106,37 +240,74 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
             return "".join(part.get("text", "") for part in content)
         return str(content or "")
 
-    def generate_text(self, prompt: str, *, system_prompt: str | None = None, temperature: float = 0.2) -> str:
+    def generate_text(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str | None = None,
+        temperature: float = 0.2,
+        max_tokens: int = 500,
+        check_cancelled: Any | None = None,
+    ) -> str:
+        if check_cancelled and check_cancelled():
+            raise GenerationCancelledError("Generation cancelled before LLM call")
+
         if self.circuit_breaker_tripped:
             self.used_fallback = True
             logger.info("Circuit breaker active; skipping LLM call and using local fallback.")
-            return LocalFallbackLLMClient().generate_text(prompt, system_prompt=system_prompt, temperature=temperature)
+            return LocalFallbackLLMClient().generate_text(
+                prompt, system_prompt=system_prompt, temperature=temperature, max_tokens=max_tokens, check_cancelled=check_cancelled
+            )
 
         self.used_fallback = False
         if not self.api_key:
             self.used_fallback = True
             logger.info("No LLM API key configured; using local fallback generation.")
-            return LocalFallbackLLMClient().generate_text(prompt, system_prompt=system_prompt, temperature=temperature)
+            return LocalFallbackLLMClient().generate_text(
+                prompt, system_prompt=system_prompt, temperature=temperature, max_tokens=max_tokens, check_cancelled=check_cancelled
+            )
 
         messages: list[dict[str, str]] = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
 
-        payload = {
-            "model": self.model,
-            "messages": messages,
-            "temperature": temperature,
-        }
+        # Token pacing reservation
+        prompt_len = len(prompt) + (len(system_prompt) if system_prompt else 0)
+        est_prompt_tokens = (prompt_len // 4) + 20
+        reservation_tokens = est_prompt_tokens + max_tokens
+        res_id = self.token_pacer.wait_and_reserve(
+            reservation_tokens, max_wait_seconds=30.0, check_cancelled=check_cancelled
+        )
 
-        total_attempts = self.max_retries + 1  # 1 initial + max_retries
+        total_attempts = 2  # 1 initial call + 1 retry for 429/transient error
         for attempt in range(total_attempts):
+            if check_cancelled and check_cancelled():
+                raise GenerationCancelledError("Generation cancelled")
+
             # Enforce minimum interval between LLM calls
             if self._last_call_time > 0 and self.min_interval > 0:
                 elapsed = time.time() - self._last_call_time
                 if elapsed < self.min_interval:
-                    time.sleep(self.min_interval - elapsed)
+                    rem_interval = self.min_interval - elapsed
+                    while rem_interval > 0:
+                        if check_cancelled and check_cancelled():
+                            raise GenerationCancelledError("Generation cancelled during min-interval wait")
+                        step = min(rem_interval, 0.5)
+                        time.sleep(step)
+                        rem_interval -= step
+                    if check_cancelled and check_cancelled():
+                        raise GenerationCancelledError("Generation cancelled during min-interval wait")
             self._last_call_time = time.time()
+
+            payload: dict[str, Any] = {
+                "model": self.model,
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+            if self._supports_reasoning_effort():
+                payload["reasoning_effort"] = "low"
 
             try:
                 response = requests.post(
@@ -149,82 +320,140 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
                     timeout=self.timeout,
                 )
 
+                # If rejected due to reasoning_effort parameter, disable and retry immediately
+                if response.status_code == 400 and "reasoning_effort" in response.text:
+                    self._reasoning_effort_supported = False
+                    payload.pop("reasoning_effort", None)
+                    response = requests.post(
+                        url=f"{self.base_url}/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {self.api_key}",
+                            "Content-Type": "application/json",
+                        },
+                        json=payload,
+                        timeout=self.timeout,
+                    )
+
                 if response.status_code == 429:
                     self.rate_limited = True
-                    if attempt < self.max_retries:
-                        sleep_time: float | None = None
-                        retry_after = response.headers.get("Retry-After")
-                        if retry_after:
+                    if attempt == 0:
+                        retry_after_hdr = response.headers.get("Retry-After")
+                        sleep_time = 2.0
+                        if retry_after_hdr:
                             try:
-                                sleep_time = float(retry_after)
+                                sleep_time = min(float(retry_after_hdr), 20.0)
                             except (ValueError, TypeError):
-                                pass
-                        if sleep_time is None:
-                            backoffs = [2.0, 4.0]
-                            sleep_time = backoffs[attempt] if attempt < len(backoffs) else 4.0
+                                sleep_time = 2.0
+                        else:
+                            sleep_time = 2.0
+                        sleep_time = min(max(sleep_time, 0.5), 20.0)
                         logger.warning(
-                            "HTTP 429 rate limit encountered on attempt %d/%d; retrying in %ss",
-                            attempt + 1,
-                            total_attempts,
+                            "HTTP 429 rate limit encountered on attempt 1/2; waiting %.1fs (Retry-After capped at 20s) and retrying once.",
                             sleep_time,
                         )
-                        time.sleep(sleep_time)
+                        rem_retry = sleep_time
+                        while rem_retry > 0:
+                            if check_cancelled and check_cancelled():
+                                raise GenerationCancelledError("Generation cancelled during Retry-After sleep")
+                            step = min(rem_retry, 0.5)
+                            time.sleep(step)
+                            rem_retry -= step
+                        if check_cancelled and check_cancelled():
+                            raise GenerationCancelledError("Generation cancelled during Retry-After sleep")
                         continue
                     else:
-                        self.circuit_breaker_tripped = True
+                        # 429 persisted after retry: do NOT trip circuit breaker
                         self.used_fallback = True
                         logger.warning(
-                            "HTTP 429 rate limit persisted after retries; tripping circuit breaker for generation run."
+                            "HTTP 429 rate limit persisted after retry; falling back for this call without tripping circuit breaker."
                         )
-                        return LocalFallbackLLMClient().generate_text(prompt, system_prompt=system_prompt, temperature=temperature)
+                        self.token_pacer.commit(res_id, est_prompt_tokens)
+                        return LocalFallbackLLMClient().generate_text(
+                            prompt, system_prompt=system_prompt, temperature=temperature, max_tokens=max_tokens
+                        )
 
                 if response.status_code in {401, 403, 404}:
                     self.circuit_breaker_tripped = True
                     self.used_fallback = True
-                    logger.warning("Permanent HTTP %d error from LLM provider; tripping circuit breaker without retry.", response.status_code)
-                    return LocalFallbackLLMClient().generate_text(prompt, system_prompt=system_prompt, temperature=temperature)
+                    logger.warning(
+                        "Permanent HTTP %d error from LLM provider; tripping circuit breaker without retry.",
+                        response.status_code,
+                    )
+                    self.token_pacer.commit(res_id, est_prompt_tokens)
+                    return LocalFallbackLLMClient().generate_text(
+                        prompt, system_prompt=system_prompt, temperature=temperature, max_tokens=max_tokens
+                    )
 
                 if response.status_code >= 400:
                     response.raise_for_status()
 
                 data = response.json()
-                content = self._extract_content(data)
-                if content:
-                    return content.strip()
+                usage = data.get("usage", {})
+                real_tokens = usage.get("total_tokens")
+                choices = data.get("choices", [])
+                finish_reason = str(choices[0].get("finish_reason") or "") if choices else ""
 
-                self.circuit_breaker_tripped = True
-                self.used_fallback = True
-                return LocalFallbackLLMClient().generate_text(prompt, system_prompt=system_prompt, temperature=temperature)
+                content = self._extract_content(data)
+
+                # Commit actual tokens if provided, else prompt + completion estimate
+                if real_tokens is not None:
+                    self.token_pacer.commit(res_id, int(real_tokens))
+                else:
+                    self.token_pacer.commit(res_id, est_prompt_tokens + (len(content) // 4))
+
+                if finish_reason == "length":
+                    logger.warning("LLM response finished with finish_reason='length' (truncated); treating call as failure.")
+                    self.used_fallback = True
+                    return LocalFallbackLLMClient().generate_text(
+                        prompt, system_prompt=system_prompt, temperature=temperature, max_tokens=max_tokens
+                    )
+
+                if not content or not content.strip():
+                    logger.warning("LLM response is empty; treating call as failure.")
+                    self.used_fallback = True
+                    return LocalFallbackLLMClient().generate_text(
+                        prompt, system_prompt=system_prompt, temperature=temperature, max_tokens=max_tokens
+                    )
+
+                return content.strip()
 
             except Exception as exc:
+                if isinstance(exc, GenerationCancelledError):
+                    raise
                 if isinstance(exc, requests.HTTPError) and getattr(exc, "response", None) is not None:
                     if exc.response.status_code in {401, 403, 404}:
                         self.circuit_breaker_tripped = True
                         self.used_fallback = True
                         logger.warning("Permanent HTTP error %s; tripping circuit breaker.", exc.response.status_code)
-                        return LocalFallbackLLMClient().generate_text(prompt, system_prompt=system_prompt, temperature=temperature)
+                        self.token_pacer.commit(res_id, est_prompt_tokens)
+                        return LocalFallbackLLMClient().generate_text(
+                            prompt, system_prompt=system_prompt, temperature=temperature, max_tokens=max_tokens
+                        )
 
-                if attempt < self.max_retries:
-                    backoffs = [2.0, 4.0]
-                    sleep_time = backoffs[attempt] if attempt < len(backoffs) else 4.0
+                if attempt == 0:
+                    sleep_time = 2.0
                     logger.warning(
-                        "Transient LLM failure on attempt %d/%d (%s); retrying in %ss",
-                        attempt + 1,
-                        total_attempts,
+                        "Transient LLM failure on attempt 1/2 (%s); retrying in %ss",
                         exc,
                         sleep_time,
                     )
                     time.sleep(sleep_time)
                     continue
 
+                # Repeated 5xx or network failures trip the breaker
                 self.circuit_breaker_tripped = True
                 self.used_fallback = True
                 logger.warning("LLM request failed after retries; tripping circuit breaker: %s", exc)
-                return LocalFallbackLLMClient().generate_text(prompt, system_prompt=system_prompt, temperature=temperature)
+                self.token_pacer.commit(res_id, est_prompt_tokens)
+                return LocalFallbackLLMClient().generate_text(
+                    prompt, system_prompt=system_prompt, temperature=temperature, max_tokens=max_tokens
+                )
 
-        self.circuit_breaker_tripped = True
         self.used_fallback = True
-        return LocalFallbackLLMClient().generate_text(prompt, system_prompt=system_prompt, temperature=temperature)
+        self.token_pacer.commit(res_id, est_prompt_tokens)
+        return LocalFallbackLLMClient().generate_text(
+            prompt, system_prompt=system_prompt, temperature=temperature, max_tokens=max_tokens
+        )
 
 
 def get_llm_client() -> BaseLLMClient:

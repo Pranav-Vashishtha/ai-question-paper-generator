@@ -389,18 +389,237 @@ function _showBlueprintResult(data) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-//  PAPER GENERATION — AJAX with spinner
+//  PAPER GENERATION — Chunked AJAX with progress bar, cancel, & retry
 // ═══════════════════════════════════════════════════════════════════════════════
+var _generationCancelled = false;
+var _cancelTimeoutTimer = null;
+
 async function generatePaper() {
-    var btn    = $('#generate-btn');
+    _generationCancelled = false;
+    await _runGenerationStep(true);
+}
+
+async function resumeGeneration() {
+    _generationCancelled = false;
     var status = $('#generate-status');
-    if (!btn) return;
-    btn.disabled = true;
-    btn.innerHTML = '<span class="spinner"></span> Generating… (this may take 1–2 minutes)';
     if (status) status.innerHTML = '';
+    await _runGenerationStep(false, true);
+}
+
+async function resetGeneration() {
+    var btn = $('#generate-btn');
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner"></span> Resetting…';
+    }
+    try {
+        var resp = await fetch('/generate/reset', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': getCsrfToken()
+            },
+            body: JSON.stringify({})
+        });
+        if (resp.ok) {
+            window.location.reload();
+        } else {
+            alert('Reset failed');
+            if (btn) btn.disabled = false;
+        }
+    } catch (e) {
+        alert('Network error resetting generation: ' + e.message);
+        if (btn) btn.disabled = false;
+    }
+}
+
+function _showStoppedState(completed, total) {
+    if (_cancelTimeoutTimer) {
+        clearTimeout(_cancelTimeoutTimer);
+        _cancelTimeoutTimer = null;
+    }
+    _generationCancelled = false;
+    var btn = $('#generate-btn');
+    var cancelBtn = $('#cancel-generate-btn');
+    var status = $('#generate-status');
+    var progressContainer = $('#generate-progress-container');
+    var progressBar = $('#generate-progress-bar');
+    var progressText = $('#generate-progress-text');
+    var progressLabel = $('#generate-progress-label');
+
+    if (cancelBtn) {
+        cancelBtn.style.display = 'none';
+        cancelBtn.disabled = false;
+        cancelBtn.textContent = '🛑 Cancel / Stop';
+    }
+
+    var comp = (completed !== undefined && completed !== null) ? parseInt(completed, 10) : 0;
+    var tot = parseInt(total || 0, 10);
+    var pct = tot > 0 ? Math.round((comp / tot) * 100) : 0;
+
+    if (progressContainer) progressContainer.style.display = 'block';
+    if (progressBar) progressBar.style.width = pct + '%';
+    if (progressText) progressText.textContent = pct + '%';
+    if (progressLabel) progressLabel.textContent = 'Stopped (' + comp + ' of ' + tot + ')';
+
+    if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Resume Generation';
+        btn.onclick = function() { resumeGeneration(); };
+    }
+
+    if (status) {
+        status.innerHTML = '<div class="alert alert-info" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.75rem;margin-top:.75rem">' +
+            '<span>Stopped at ' + comp + ' of ' + tot + ' questions.</span>' +
+            '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;">' +
+            '<button type="button" class="btn btn-sm btn-primary" style="min-height:38px;padding:0.4rem 0.8rem;" onclick="resumeGeneration()">Resume</button>' +
+            '<button type="button" class="btn btn-sm btn-secondary" style="min-height:38px;padding:0.4rem 0.8rem;" onclick="resetGeneration()">Start over</button>' +
+            '</div>' +
+            '</div>';
+    }
+}
+
+async function cancelGeneration() {
+    _generationCancelled = true;
+    var cancelBtn = $('#cancel-generate-btn');
+    var status = $('#generate-status');
+    if (cancelBtn) {
+        cancelBtn.disabled = true;
+        cancelBtn.textContent = 'Stopping…';
+    }
+
+    // If server hasn't confirmed cancelled within 10s, show error + Start over button
+    if (_cancelTimeoutTimer) clearTimeout(_cancelTimeoutTimer);
+    _cancelTimeoutTimer = setTimeout(function() {
+        if (_generationCancelled) {
+            if (status) {
+                status.innerHTML = '<div class="alert alert-error" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.75rem;margin-top:.75rem">' +
+                    '<span>Server took too long to stop.</span>' +
+                    '<button type="button" class="btn btn-sm btn-secondary" style="min-height:38px;padding:0.4rem 0.8rem;" onclick="resetGeneration()">Start over</button>' +
+                    '</div>';
+            }
+            if (cancelBtn) cancelBtn.style.display = 'none';
+            var btn = $('#generate-btn');
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = 'Resume Generation';
+                btn.onclick = function() { resumeGeneration(); };
+            }
+        }
+    }, 10000);
+
+    try {
+        var resp = await fetch('/generate/cancel', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': getCsrfToken()
+            },
+            body: JSON.stringify({})
+        });
+        var data = await resp.json();
+        if (resp.ok && data.status === 'cancelled') {
+            _showStoppedState(data.completed, data.total);
+        }
+    } catch (e) {
+        console.error('Cancel request error:', e);
+    }
+}
+
+async function _runGenerationStep(restart, isResume) {
+    var btn = $('#generate-btn');
+    var cancelBtn = $('#cancel-generate-btn');
+    var status = $('#generate-status');
+    var progressContainer = $('#generate-progress-container');
+    var progressBar = $('#generate-progress-bar');
+    var progressLabel = $('#generate-progress-label');
+    var progressText = $('#generate-progress-text');
+
+    if (!btn) return;
+
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Generating questions…';
+    if (cancelBtn) {
+        cancelBtn.style.display = 'inline-flex';
+        cancelBtn.disabled = false;
+        cancelBtn.textContent = '🛑 Cancel / Stop';
+    }
+    if (progressContainer) progressContainer.style.display = 'block';
 
     try {
         var resp = await fetch('/generate', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': getCsrfToken()
+            },
+            body: JSON.stringify({ restart: Boolean(restart), resume: Boolean(isResume) })
+        });
+        var data = await resp.json();
+
+        if (!resp.ok) {
+            if (status) status.innerHTML = '<div class="alert alert-error">❌ ' + (data.error || 'Generation failed') + '</div>';
+            btn.disabled = false;
+            btn.textContent = 'Generate, Validate & Assemble Paper';
+            if (cancelBtn) cancelBtn.style.display = 'none';
+            return;
+        }
+
+        if (data.status === 'cancelled' || _generationCancelled) {
+            _showStoppedState(data.completed, data.total);
+            return;
+        }
+
+        if (data.status === 'in_progress') {
+            var pct = data.progress_percent || 0;
+            if (progressBar) progressBar.style.width = pct + '%';
+            if (progressText) progressText.textContent = pct + '%';
+            if (progressLabel) progressLabel.textContent = 'Generating questions (' + data.completed + ' of ' + data.total + ')…';
+
+            if (!_generationCancelled) {
+                // Auto-continue fetch loop with next chunk
+                _runGenerationStep(false);
+            } else {
+                _showStoppedState(data.completed, data.total);
+            }
+            return;
+        }
+
+        if (data.status === 'completed' || resp.ok) {
+            if (_cancelTimeoutTimer) clearTimeout(_cancelTimeoutTimer);
+            if (progressBar) progressBar.style.width = '100%';
+            if (progressText) progressText.textContent = '100%';
+            if (progressLabel) progressLabel.textContent = 'Generation complete! Loading review…';
+            if (cancelBtn) cancelBtn.style.display = 'none';
+
+            if (data.fallback_used && status) {
+                var warnMsg = data._warning || data.warning || data.message || 'Local fallback was used for some questions — LLM provider unavailable.';
+                status.innerHTML = '<div class="alert alert-warning">⚠️ ' + (warnMsg.replace(/^⚠️\s*/, '')) + '</div>';
+                setTimeout(function() { window.location.reload(); }, 1200);
+            } else {
+                window.location.reload();
+            }
+        }
+    } catch (e) {
+        if (_generationCancelled) {
+            _showStoppedState(0, 0);
+            return;
+        }
+        if (status) status.innerHTML = '<div class="alert alert-error">Network error: ' + e.message + '</div>';
+        btn.disabled = false;
+        btn.textContent = 'Generate, Validate & Assemble Paper';
+        if (cancelBtn) cancelBtn.style.display = 'none';
+    }
+}
+
+async function retryBackupQuestions(btn) {
+    if (!btn) return;
+    var origText = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Retrying with AI…';
+
+    try {
+        var resp = await fetch('/generate/retry-fallback', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -410,25 +629,54 @@ async function generatePaper() {
         });
         var data = await resp.json();
         if (resp.ok) {
-            if (data.fallback_used && status) {
-                var warnMsg = data._warning || data.warning || data.message || 'Local fallback was used — LLM provider unavailable. Check server logs.';
-                status.innerHTML = '<div class="alert alert-warning">⚠️ ' + (warnMsg.replace(/^⚠️\s*/, '')) + '</div>';
-                // Small delay so user can read the warning before reload
-                setTimeout(function() { window.location.reload(); }, 1800);
-            } else {
+            if (data.succeeded_count > 0) {
                 window.location.reload();
+            } else {
+                alert(data.message || 'Retry complete; backup questions were kept.');
+                btn.disabled = false;
+                btn.innerHTML = origText;
             }
         } else {
-            if (status) status.innerHTML = '<div class="alert alert-error">❌ ' + (data.error || 'Generation failed') + '</div>';
+            alert('Retry failed: ' + (data.error || 'Server error'));
             btn.disabled = false;
-            btn.textContent = 'Generate, Validate & Assemble Paper';
+            btn.innerHTML = origText;
         }
     } catch (e) {
-        if (status) status.innerHTML = '<div class="alert alert-error">Network error: ' + e.message + '</div>';
+        alert('Network error during retry: ' + e.message);
         btn.disabled = false;
-        btn.textContent = 'Generate, Validate & Assemble Paper';
+        btn.innerHTML = origText;
     }
 }
+
+// Check for in-progress generation on page load to auto-resume
+document.addEventListener('DOMContentLoaded', function() {
+    var meta = $('#gen-state-meta');
+    if (!meta) return;
+
+    var status = meta.getAttribute('data-status');
+    var cancelled = meta.getAttribute('data-cancelled') === 'true';
+    var completed = parseInt(meta.getAttribute('data-completed') || '0', 10);
+    var total = parseInt(meta.getAttribute('data-total') || '0', 10);
+
+    // A reload must NOT auto-resume a cancelled run!
+    if (status === 'cancelled' || cancelled) {
+        _showStoppedState(completed, total);
+        return;
+    }
+
+    if (status === 'in_progress' && total > 0 && completed < total) {
+        var progressBar = $('#generate-progress-bar');
+        var progressContainer = $('#generate-progress-container');
+        var progressLabel = $('#generate-progress-label');
+        var progressText = $('#generate-progress-text');
+        var pct = Math.round((completed / total) * 100);
+        if (progressContainer) progressContainer.style.display = 'block';
+        if (progressBar) progressBar.style.width = pct + '%';
+        if (progressText) progressText.textContent = pct + '%';
+        if (progressLabel) progressLabel.textContent = 'Resuming generation (' + completed + ' of ' + total + ')…';
+        _runGenerationStep(false);
+    }
+});
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //  QUESTION BANK SEARCH — AJAX
