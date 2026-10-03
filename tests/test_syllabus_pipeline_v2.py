@@ -438,3 +438,110 @@ def test_upload_scanned_pdf_flashes_error_and_leaves_no_session(client):
     assert post_resp.status_code == 200
     html = post_resp.get_data(as_text=True)
     assert "This PDF looks scanned or image-only" in html
+
+
+# ── Completeness Gate & Gated Cache Tests ────────────────────────────────────
+
+
+def test_truncated_llm_json_finish_reason_length_falls_back(monkeypatch: pytest.MonkeyPatch):
+    """If Groq response has finish_reason='length' or truncated JSON, parser rejects chunk and falls back."""
+    def fake_truncated_groq(prompt, timeout):
+        return '{"units": [{"name": "Partial"', "length", {"completion_tokens": 8192}
+
+    monkeypatch.setattr("backend.app.ai.services.syllabus_llm_parser._call_groq_llm", fake_truncated_groq)
+
+    res, method, _ = parse_syllabus_with_llm("Unit 1: Test\nTopic 1.", subject="Physics")
+    assert res is None
+    assert method == "fallback"
+
+
+def test_ai_result_with_4_of_19_units_rejected_by_completeness_gate():
+    """An AI parse returning only 4 of 19 units is rejected by the completeness gate."""
+    from backend.app.ai.services.syllabus_llm_parser import evaluate_completeness_gate
+    from backend.app.schemas import SyllabusParseResult, SyllabusUnit
+
+    ai_units = [SyllabusUnit(name=f"Unit {i}", description="", topics=["Topic A", "Topic B"]) for i in range(1, 5)]
+    ai_res = SyllabusParseResult(
+        subject="Physics",
+        units=ai_units,
+        topics=["Topic A", "Topic B"],
+        subtopics=[],
+        learning_objectives=[],
+        raw_text="",
+    )
+
+    det_units = [SyllabusUnit(name=f"Unit {i}", description="", topics=["Topic A", "Topic B", "Topic C"]) for i in range(1, 20)]
+    det_res = SyllabusParseResult(
+        subject="Physics",
+        units=det_units,
+        topics=[f"Topic {i}" for i in range(50)],
+        subtopics=[],
+        learning_objectives=[],
+        raw_text="",
+    )
+
+    passed, reason = evaluate_completeness_gate(ai_res, det_res, "Physics kinematics dynamics thermodynamics electrostatics optics")
+    assert passed is False
+    assert "unit count 4 < 80%" in reason
+
+
+def test_good_ai_result_accepted_by_completeness_gate():
+    """An AI parse meeting unit ratio, topic ratio, and vocabulary coverage is accepted."""
+    from backend.app.ai.services.syllabus_llm_parser import evaluate_completeness_gate
+    from backend.app.schemas import SyllabusParseResult, SyllabusUnit
+
+    topics = ["Kinematics motion", "Dynamics forces", "Thermodynamics heat", "Electrostatics charges", "Optics reflection"]
+    ai_units = [SyllabusUnit(name=f"Unit {i}", description="", topics=topics) for i in range(1, 20)]
+    ai_res = SyllabusParseResult(
+        subject="Physics",
+        units=ai_units,
+        topics=topics,
+        subtopics=[],
+        learning_objectives=[],
+        raw_text="",
+    )
+
+    det_units = [SyllabusUnit(name=f"Unit {i}", description="", topics=topics) for i in range(1, 20)]
+    det_res = SyllabusParseResult(
+        subject="Physics",
+        units=det_units,
+        topics=topics,
+        subtopics=[],
+        learning_objectives=[],
+        raw_text="",
+    )
+
+    text = "Kinematics motion in straight line. Dynamics forces and momentum. Thermodynamics heat work. Electrostatics charges."
+    passed, reason = evaluate_completeness_gate(ai_res, det_res, text)
+    assert passed is True
+    assert "Passed all completeness checks" in reason
+
+
+def test_cache_stores_only_gated_results(monkeypatch: pytest.MonkeyPatch):
+    """Cache only stores results that passed the completeness gate."""
+    import hashlib
+    from backend.app.db.models import SyllabusParseCache
+    from backend.app.db.session import SessionLocal
+
+    # Scenario A: AI result rejected by completeness gate -> NOT cached
+    def fake_incomplete_groq(prompt, timeout):
+        # returns only 1 unit while text has 5
+        payload = {"units": [{"name": "Unit 1", "description": "", "topics": ["Concept 1"]}]}
+        return json.dumps(payload), "stop", {"completion_tokens": 100}
+
+    monkeypatch.setattr("backend.app.ai.services.syllabus_llm_parser._call_groq_llm", fake_incomplete_groq)
+
+    multi_unit_text = "\n".join([f"Unit {i}: Concept {i}\nDetails {i}." for i in range(1, 6)])
+    text_hash = hashlib.sha256(multi_unit_text.encode("utf-8")).hexdigest()
+
+    # Clear any existing cache entry
+    with SessionLocal() as db:
+        db.query(SyllabusParseCache).filter(SyllabusParseCache.key == text_hash).delete()
+        db.commit()
+
+    res, method, _ = parse_syllabus_with_llm(multi_unit_text, subject="Test")
+    assert res is None  # rejected by completeness gate!
+    assert "rejected" in method
+
+    # Verify nothing was cached
+    assert get_cached_syllabus(text_hash) is None

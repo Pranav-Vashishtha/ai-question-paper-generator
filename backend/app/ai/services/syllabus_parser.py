@@ -47,7 +47,8 @@ NON_CONTENT_HEADER_PATTERN = re.compile(
 )
 
 CLASS_HEADER_PATTERN = re.compile(
-    r"^\s*class\s+(xi\s*i|xii|xi)\b(?:\s*\([^)]*\))?\s*$",
+    r"^\s*class\s+(xi\s*i|xii|xi)(?![\s\-–—]*(?:-|to|and|&)\s*(?:xi|xii))\b"
+    r"(?:[\s\-–—]+\d{4}[-–—\s\d]*|\s*\([^)]*\)|\s*(?:physics|chemistry|computer\s+science|theory|code\s*(?:no\.?)?\s*\d+)|\s*class\s+(?:xi\s*i|xii|xi))*\s*$",
     re.I,
 )
 
@@ -59,10 +60,11 @@ VALID_NUMERAL_TOKEN = rf"(?:{ROMAN_NUMERALS_20}|\d+|[A-D])"
 
 def _split_outside_parens(text: str, delimiters=(",", ".", ";", "?")) -> list[str]:
     text = re.sub(r"\s+,", ",", text)
+    masked_text = re.sub(r"(?<=\b[A-Za-z])\.(?=[A-Za-z])", "\uE000", text)
     chunks: list[str] = []
     current: list[str] = []
     depth = 0
-    for char in text:
+    for char in masked_text:
         if char == "(":
             depth += 1
             current.append(char)
@@ -71,14 +73,14 @@ def _split_outside_parens(text: str, delimiters=(",", ".", ";", "?")) -> list[st
                 depth -= 1
             current.append(char)
         elif depth == 0 and char in delimiters:
-            chunk = "".join(current).strip()
+            chunk = "".join(current).replace("\uE000", ".").strip()
             if len(chunk) >= 3:
                 chunks.append(chunk)
             current = []
         else:
             current.append(char)
     if current:
-        chunk = "".join(current).strip()
+        chunk = "".join(current).replace("\uE000", ".").strip()
         if len(chunk) >= 3:
             chunks.append(chunk)
     return chunks
@@ -92,6 +94,8 @@ def _format_topic_name(raw_topic: str) -> str:
     if not re.match(r"^(?:topic|module|unit|chapter|part)\s+\d+$", raw_topic, re.I):
         raw_topic = re.sub(r"(?<=[.\w])\s+\d{1,3}\s*$", "", raw_topic).strip()
     raw_topic = re.sub(r"^\d{1,3}\s*$", "", raw_topic).strip()
+    if re.match(r"^(?:max\.?\s*marks?|total(?:\s+marks?)?|\d+\s+marks?|time\s*:\s*\d+.*)$", raw_topic, re.I):
+        return ""
     if ":" in raw_topic:
         cand = raw_topic.split(":", 1)[0].strip()
         if cand and len(cand) >= 3:
@@ -170,6 +174,7 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
             c_raw = m_cls.group(1).upper().replace(" ", "")
             current_class = "Class XII" if c_raw == "XII" else "Class XI"
             detected_classes.add(current_class)
+            current_unit = None
             prev_line = line
             continue
 
@@ -260,8 +265,8 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
         if any(b in line for b in ("●", "•")):
             open_bullet = True
 
-        # Treat any non-unit heading ending with ":" as ignore mode, unless continuing a bullet paragraph or previous line ended with comma
-        if line.endswith(":") and len(line) < 120 and not line.startswith(("-", "*", "•", "●")):
+        # Treat any non-unit heading ending with ":" as ignore mode when outside a unit
+        if current_unit is None and line.endswith(":") and len(line) < 120 and not line.startswith(("-", "*", "•", "●")):
             if not (prev_line.endswith(",") or open_bullet):
                 current_section = "ignore"
                 open_bullet = False
@@ -320,10 +325,14 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
         if has_multiple_classes and unit.get("class"):
             unit["name"] = f"{unit['class']} – {unit['name']}"
 
-        normalized_content = []
+        chapter_topics: list[str] = []
+        normalized_content: list[str] = []
         for l in unit.get("main_content", []):
-            if re.match(r"^chapter\s*[-–—.]?\s*\d+", l, re.I) and not l.endswith((".", ";", ":", "?", "!")):
-                normalized_content.append(l + ".")
+            chap_m = re.match(r"^chapter\s*[-–—.]?\s*\d+\s*[:.\-–—]?\s*(.*)$", l, re.I)
+            if chap_m:
+                chap_title = _format_topic_name(chap_m.group(1))
+                if chap_title and len(chap_title) >= 3 and chap_title not in chapter_topics:
+                    chapter_topics.append(chap_title)
             else:
                 normalized_content.append(l)
 
@@ -338,7 +347,7 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
 
         if re.search(r"[●•]", main_text):
             segments = re.split(r"[●•]", main_text)
-            extracted_topics: list[str] = []
+            extracted_topics: list[str] = list(chapter_topics)
             for seg in segments:
                 seg_clean = seg.strip()
                 if not seg_clean or len(seg_clean) < 3:
@@ -353,7 +362,7 @@ def parse_syllabus_text(text: str, subject: str = "") -> SyllabusParseResult:
                 unit["topics"] = extracted_topics
         elif not unit["topics"] or (len(unit["topics"]) == 1 and len(main_text) > 300):
             prose_candidates = _split_outside_parens(main_text)
-            extracted_topics = []
+            extracted_topics = list(chapter_topics)
             for cand in prose_candidates:
                 formatted = _format_topic_name(cand)
                 if formatted and len(formatted) >= 3 and formatted not in extracted_topics:
