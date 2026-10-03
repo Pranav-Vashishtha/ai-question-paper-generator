@@ -238,8 +238,21 @@ def test_validate_and_ground_units_exact_and_fuzzy():
     assert "Fake topic here" not in val2[0].topics
 
 
+def _setup_mock_llm_env(monkeypatch: pytest.MonkeyPatch, ai_parse_enabled: bool = True) -> None:
+    """Ensure tests mocking _call_groq_llm run deterministically on CI without .env or real API keys."""
+    monkeypatch.setenv("GROQ_API_KEY", "fake-test-key")
+    monkeypatch.setenv("LLM_API_KEY", "fake-test-key")
+    monkeypatch.setattr("backend.app.config.settings.LLM_API_KEY", "fake-test-key")
+    flag = "1" if ai_parse_enabled else "0"
+    monkeypatch.setenv("SYLLABUS_AI_PARSE", flag)
+    monkeypatch.setattr("backend.app.config.settings.SYLLABUS_AI_PARSE", flag)
+    reset_parsing_circuit_breaker()
+
+
 def test_wall_clock_budget_skips_llm_when_less_than_8_seconds(monkeypatch: pytest.MonkeyPatch):
     """When remaining budget < 8s, LLM call is skipped and fallback is returned."""
+    _setup_mock_llm_env(monkeypatch, ai_parse_enabled=True)
+
     # Simulate start time 15 seconds ago (only 5s remaining out of 20s budget)
     t0 = time.monotonic() - 15.0
 
@@ -265,14 +278,17 @@ def test_parsing_circuit_breaker_isolation(monkeypatch: pytest.MonkeyPatch):
     gen_client = get_llm_client()
     assert not gen_client.circuit_breaker_tripped
 
-    # Trip parsing breaker with 3 failures
-    _record_parsing_failure(permanent=False)
-    _record_parsing_failure(permanent=False)
-    _record_parsing_failure(permanent=False)
+    try:
+        # Trip parsing breaker with 3 failures
+        _record_parsing_failure(permanent=False)
+        _record_parsing_failure(permanent=False)
+        _record_parsing_failure(permanent=False)
 
-    assert is_parsing_circuit_breaker_tripped()
-    # Question generation breaker remains completely untripped and separate
-    assert not gen_client.circuit_breaker_tripped
+        assert is_parsing_circuit_breaker_tripped()
+        # Question generation breaker remains completely untripped and separate
+        assert not gen_client.circuit_breaker_tripped
+    finally:
+        reset_parsing_circuit_breaker()
 
 
 def test_chunking_and_unbalanced_json_fallback(monkeypatch: pytest.MonkeyPatch):
@@ -445,6 +461,8 @@ def test_upload_scanned_pdf_flashes_error_and_leaves_no_session(client):
 
 def test_truncated_llm_json_finish_reason_length_falls_back(monkeypatch: pytest.MonkeyPatch):
     """If Groq response has finish_reason='length' or truncated JSON, parser rejects chunk and falls back."""
+    _setup_mock_llm_env(monkeypatch, ai_parse_enabled=True)
+
     def fake_truncated_groq(prompt, timeout):
         return '{"units": [{"name": "Partial"', "length", {"completion_tokens": 8192}
 
@@ -522,6 +540,8 @@ def test_cache_stores_only_gated_results(monkeypatch: pytest.MonkeyPatch):
     import hashlib
     from backend.app.db.models import SyllabusParseCache
     from backend.app.db.session import SessionLocal
+
+    _setup_mock_llm_env(monkeypatch, ai_parse_enabled=True)
 
     # Scenario A: AI result rejected by completeness gate -> NOT cached
     def fake_incomplete_groq(prompt, timeout):
@@ -721,7 +741,7 @@ def test_syllabus_ai_parse_flag_disabled_by_default(monkeypatch: pytest.MonkeyPa
     from backend.app.db.models import SyllabusParseCache
     from backend.app.db.session import SessionLocal
 
-    monkeypatch.setenv("SYLLABUS_AI_PARSE", "0")
+    _setup_mock_llm_env(monkeypatch, ai_parse_enabled=False)
 
     def fail_if_llm_called(*args, **kwargs):
         raise AssertionError("LLM should not be called when SYLLABUS_AI_PARSE is '0'")
@@ -745,6 +765,42 @@ def test_syllabus_ai_parse_flag_disabled_by_default(monkeypatch: pytest.MonkeyPa
     assert cached is not None
     cached_data, cached_method = cached
     assert cached_method == "basic"
+
+
+def test_syllabus_ai_parse_flag_enabled_runs_mocked_llm(monkeypatch: pytest.MonkeyPatch):
+    """When SYLLABUS_AI_PARSE is '1', parse_syllabus calls LLM and returns gated/merged results."""
+    import hashlib
+    from backend.app.db.models import SyllabusParseCache
+    from backend.app.db.session import SessionLocal
+
+    _setup_mock_llm_env(monkeypatch, ai_parse_enabled=True)
+
+    def fake_good_groq(prompt, timeout):
+        payload = {
+            "units": [
+                {
+                    "name": "Unit 1: Foundations",
+                    "description": "",
+                    "topics": ["Intro to Systems", "Hardware Basics"],
+                }
+            ]
+        }
+        return json.dumps(payload), "stop", {"completion_tokens": 100}
+
+    monkeypatch.setattr("backend.app.ai.services.syllabus_llm_parser._call_groq_llm", fake_good_groq)
+
+    sample_text = "Unit 1: Foundations\nIntro to Systems. Hardware Basics."
+    text_hash = hashlib.sha256(sample_text.encode("utf-8")).hexdigest()
+
+    with SessionLocal() as db:
+        db.query(SyllabusParseCache).filter(SyllabusParseCache.key == text_hash).delete()
+        db.commit()
+
+    res, method, g_time = parse_syllabus(sample_text, subject="CS", use_llm=True)
+    assert method == "llm"
+    assert res.parse_method == "llm"
+    assert len(res.units) == 1
+    assert "Intro to Systems" in res.units[0].topics
 
 
 def test_invented_topic_is_dropped_by_grounding():
