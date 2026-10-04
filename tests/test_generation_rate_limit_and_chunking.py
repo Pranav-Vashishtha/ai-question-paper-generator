@@ -1767,4 +1767,21 @@ def test_review_regenerate_question_route(client, monkeypatch) -> None:
     assert paper["sections"][0]["questions"][1]["question_text"] == "Original Question 2 about friction"
 
 
+def test_get_llm_client_auto_detects_provider(monkeypatch) -> None:
+    """If LLM_PROVIDER is 'local' but GROQ_API_KEY is supplied, auto-detect groq client."""
+    from backend.ai.llm_client import OpenAICompatibleLLMClient, get_llm_client
+    from backend.app.config import settings
+
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "local")
+    monkeypatch.setattr(settings, "LLM_API_KEY", "gsk_test1234567890abcdef")
+    monkeypatch.setattr(settings, "LLM_MODEL", "local-fallback")
+
+    client = get_llm_client()
+    assert isinstance(client, OpenAICompatibleLLMClient)
+    assert client.provider == "groq"
+    assert client.model == "llama-3.3-70b-versatile"
+    assert client.api_key == "gsk_test1234567890abcdef"
+
+
+
 

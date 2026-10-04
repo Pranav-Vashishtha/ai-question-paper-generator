@@ -733,6 +733,20 @@ def _generate_sequential_slots(
                 res_list.append(retrieved_question)
                 continue
 
+            if progress_callback:
+                try:
+                    progress_callback({
+                        "section_name": str(slot.get("section_name", "")) or f"Section ({slot.get('question_type', 'QA')})",
+                        "question_type": str(slot.get("question_type", "SHORT_ANSWER")),
+                        "marks": int(slot.get("marks", 1)),
+                        "batch_size": 1,
+                        "topics": [str(slot.get("topic", ""))] if slot.get("topic") else [],
+                        "completed": len(res_list),
+                        "total": len(slots),
+                    })
+                except Exception as _cb_exc:
+                    logger.debug("Progress callback failed: %s", _cb_exc)
+
             if llm_client is None:
                 llm_client = get_llm_client()
 

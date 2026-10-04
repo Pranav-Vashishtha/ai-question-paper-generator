@@ -469,13 +469,37 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
 
 
 def get_llm_client() -> BaseLLMClient:
-    provider = (settings.LLM_PROVIDER or "local").lower()
-    if provider in {"", "local", "mock"}:
+    provider = (settings.LLM_PROVIDER or "local").lower().strip()
+    api_key = (settings.LLM_API_KEY or "").strip()
+    model = (settings.LLM_MODEL or "").strip()
+
+    # Smart auto-detection if provider is "local" or empty, but an API key is present:
+    if provider in {"", "local", "mock"} and api_key:
+        if api_key.startswith("gsk_"):
+            provider = "groq"
+            if model in {"", "local-fallback"}:
+                model = "llama-3.3-70b-versatile"
+        elif api_key.startswith("sk-proj-") or api_key.startswith("sk-"):
+            provider = "openai"
+            if model in {"", "local-fallback"}:
+                model = "gpt-4o-mini"
+        elif api_key.startswith("AIzaSy"):
+            provider = "gemini"
+            if model in {"", "local-fallback"}:
+                model = "gemini-2.0-flash"
+        else:
+            provider = "groq"
+
+    if provider in {"", "local", "mock"} and not api_key:
         return LocalFallbackLLMClient()
+
+    if provider == "groq" and model in {"", "local-fallback"}:
+        model = "llama-3.3-70b-versatile"
+
     return OpenAICompatibleLLMClient(
         provider=provider,
-        api_key=settings.LLM_API_KEY,
-        model=settings.LLM_MODEL,
+        api_key=api_key,
+        model=model or "local-fallback",
         base_url=settings.LLM_BASE_URL or None,
         max_retries=settings.LLM_MAX_RETRIES,
         timeout=settings.LLM_TIMEOUT,

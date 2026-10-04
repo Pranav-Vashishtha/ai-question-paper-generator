@@ -467,8 +467,17 @@ function _startStatusPolling() {
                     pDetail.style.display = 'block';
                 }
             }
+            if (sData.total > 0 && sData.completed !== undefined) {
+                var progressBar = $('#generate-progress-bar');
+                var progressText = $('#generate-progress-text');
+                var progressLabel = $('#generate-progress-label');
+                var pPct = Math.min(100, Math.round((sData.completed / sData.total) * 100));
+                if (progressBar) progressBar.style.width = pPct + '%';
+                if (progressText) progressText.textContent = pPct + '%';
+                if (progressLabel) progressLabel.textContent = 'Generating questions (' + sData.completed + ' of ' + sData.total + ')…';
+            }
         } catch (_) {}
-    }, 1200);
+    }, 1000);
 }
 
 function _stopStatusPolling() {
@@ -598,6 +607,10 @@ async function _runGenerationStep(restart, isResume) {
         cancelBtn.textContent = '🛑 Cancel / Stop';
     }
     if (progressContainer) progressContainer.style.display = 'block';
+    if (progressDetail) {
+        progressDetail.textContent = '⚡ Initializing AI question generation…';
+        progressDetail.style.display = 'block';
+    }
 
     _startStatusPolling();
 

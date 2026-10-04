@@ -238,15 +238,19 @@ def generate():
             _update_session_heartbeat(sid, store)
             s_state = store.get(sid, "generation_state") or {}
             s_state["current_batch"] = meta
+            if meta.get("completed") is not None:
+                s_state["completed_count"] = int(meta["completed"])
+            if meta.get("total") is not None:
+                s_state["total_count"] = int(meta["total"])
             s_state["heartbeat_at"] = time.time()
             store.put(sid, "generation_state", s_state)
 
-        # Generate chunk (up to 38s wall-clock time)
+        # Generate chunk (up to 22s wall-clock time to safely fit within standard 30s timeouts)
         from backend.ai.hybrid_engine import generate_question_batch
         questions = generate_question_batch(
             gen_req,
             existing_generated=existing_questions,
-            max_wall_clock_seconds=38.0,
+            max_wall_clock_seconds=22.0,
             check_cancelled=check_cancelled,
             progress_callback=on_batch_progress,
         )
@@ -470,6 +474,11 @@ def generation_status():
     completed = int(gen_state.get("completed_count", 0))
     total = int(gen_state.get("total_count", 0))
     current_batch = gen_state.get("current_batch")
+    if current_batch and isinstance(current_batch, dict):
+        if completed == 0 and current_batch.get("completed") is not None:
+            completed = int(current_batch["completed"])
+        if total == 0 and current_batch.get("total") is not None:
+            total = int(current_batch["total"])
     pct = int(completed / max(total, 1) * 100) if total else 0
     return jsonify({
         "status": status,
