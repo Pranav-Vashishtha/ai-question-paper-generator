@@ -76,6 +76,51 @@ def test_favicon(client):
     assert "favicon.ico" in r_home.text
 
 
+def test_about_page(client):
+    """GET /about returns 200 without a session, contains 'Built by', the sidebar link exists on another page, and existing page still renders."""
+    # /about returns 200 without requiring prior session
+    r_about = client.get("/about")
+    assert r_about.status_code == 200
+    assert "About QPaper" in r_about.text
+    assert "Upload syllabus" in r_about.text
+    assert "Choose units and topics" in r_about.text
+    assert "Configure blueprint" in r_about.text
+    assert "Generate, review and export" in r_about.text
+    assert "Flask" in r_about.text
+    assert "PostgreSQL (Neon)" in r_about.text
+    assert "Groq LLM" in r_about.text
+    assert "Render" in r_about.text
+    assert "AI-generated questions should be reviewed by a teacher before use." in r_about.text
+    assert "Built by" in r_about.text
+    assert "Pranav Prakash Vashishtha" in r_about.text
+    # GitHub & LinkedIn links exist
+    assert 'href="https://github.com/Pranav-Vashishtha"' in r_about.text
+    assert "GitHub" in r_about.text
+    assert 'href="https://www.linkedin.com/in/pranav-prakash-vashishtha-230ba8332/"' in r_about.text
+    assert "LinkedIn" in r_about.text
+    assert 'rel="noopener noreferrer"' in r_about.text
+    assert 'target="_blank"' in r_about.text
+
+    # No email or mailto: anywhere on the page
+    assert "mailto:" not in r_about.text
+    assert "Email me" not in r_about.text
+
+    # If LinkedIn constant is empty, hide that link
+    with mock.patch("flask_app.routes.main.LINKEDIN_URL", ""):
+        r_empty = client.get("/about")
+        assert "LinkedIn" not in r_empty.text
+
+    # Sidebar link exists on another page (e.g., home)
+    r_home = client.get("/")
+    assert r_home.status_code == 200
+    assert "/about" in r_home.text
+    assert "About" in r_home.text
+
+    # Existing page still renders
+    assert "QPaper" in r_home.text
+    assert "Syllabus Upload" in r_home.text
+
+
 # ── 2. Server-side Step Order Enforcement ────────────────────────────────────
 
 def test_step_enforcement_redirects(client):

@@ -9,10 +9,25 @@ from flask_app.utils import get_sid, get_store, validate_csrf
 
 bp = Blueprint("main", __name__)
 
+# Author and contact constants for the About page
+AUTHOR_NAME = "Pranav Prakash Vashishtha"
+GITHUB_URL = "https://github.com/Pranav-Vashishtha"
+LINKEDIN_URL = "https://www.linkedin.com/in/pranav-prakash-vashishtha-230ba8332/"
+
 
 @bp.get("/")
 def home():
     return render_template("home.html")
+
+
+@bp.get("/about")
+def about():
+    return render_template(
+        "about.html",
+        author_name=AUTHOR_NAME,
+        github_url=GITHUB_URL,
+        linkedin_url=LINKEDIN_URL,
+    )
 
 
 @bp.get("/health")

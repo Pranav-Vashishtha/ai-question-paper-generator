@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}About QPaper — AI Question Paper Generator{% endblock %}
+
+{% block content %}
+{# =============================================================================
+   ABOUT PAGE AUTHOR & CONTACT CONSTANTS
+   (Values can be edited here or in flask_app/routes/main.py)
+   ============================================================================= #}
+{% set author_name = author_name if author_name is defined else "Pranav Prakash Vashishtha" %}
+{% set github_url = github_url if github_url is defined else "https://github.com/Pranav-Vashishtha" %}
+{% set linkedin_url = linkedin_url if linkedin_url is defined else "" %}
+
+<div class="about-container">
+  <h1>About QPaper</h1>
+  <p class="about-lead">
+    QPaper is an automated exam generation platform that transforms course syllabi into balanced, curriculum-aligned question papers using customizable blueprints, deterministic quality rules, and AI question generation.
+  </p>
+  <hr>
+
+  <div class="card about-section">
+    <h2 class="card-title">How It Works</h2>
+    <ol class="about-steps">
+      <li>
+        <strong>Upload syllabus:</strong> Upload course documents in PDF, DOCX, or TXT format to automatically extract units, topics, and learning objectives.
+      </li>
+      <li>
+        <strong>Choose units and topics:</strong> Filter and select the relevant curriculum areas and target concepts for the exam.
+      </li>
+      <li>
+        <strong>Configure blueprint:</strong> Set total marks, sections, question types (MCQ, short answer, essay), difficulty ratios, and Bloom's taxonomy levels.
+      </li>
+      <li>
+        <strong>Generate, review and export:</strong> Automatically generate questions with deterministic validation, review or regenerate individual items, and export publication-ready papers to PDF or DOCX.
+      </li>
+    </ol>
+  </div>
+
+  <div class="card about-section">
+    <h2 class="card-title">Built With</h2>
+    <ul class="about-tech-list">
+      <li><strong>Flask:</strong> Lightweight Python web framework powering routing, forms, and server-rendered templates.</li>
+      <li><strong>PostgreSQL (Neon):</strong> Serverless relational database for persistent sessions and saved papers.</li>
+      <li><strong>Groq LLM:</strong> Fast inference API generating high-quality exam questions adhering to blueprint constraints.</li>
+      <li><strong>Render:</strong> Cloud hosting platform deploying the web application and backend services.</li>
+    </ul>
+  </div>
+
+  <div class="alert alert-warning about-note" role="note">
+    <span>⚠️ <strong>Note:</strong> AI-generated questions should be reviewed by a teacher before use.</span>
+  </div>
+
+  <div class="card about-section about-author-box">
+    <h2 class="card-title">Author & Credits</h2>
+    <p>Built by <strong>{{ author_name }}</strong></p>
+    <div class="author-links">
+      {% if github_url %}
+      <a href="{{ github_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">GitHub</a>
+      {% endif %}
+      {% if linkedin_url %}
+      <a href="{{ linkedin_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">LinkedIn</a>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}
+

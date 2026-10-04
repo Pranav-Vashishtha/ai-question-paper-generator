@@ -50,7 +50,10 @@
         </button>
       </form>
       {% endif %}
-      <a href="/">🏠 Home</a>
+      <div class="sidebar-footer-nav">
+        <a href="/">🏠 Home</a>
+        <a href="{{ url_for('main.about') }}" {% if request.path == '/about' %}class="active"{% endif %}>ℹ️ About</a>
+      </div>
     </div>
   </nav>
 
@@ -70,6 +73,10 @@
     {% endwith %}
 
     {% block content %}{% endblock %}
+
+    <footer class="app-footer">
+      <p>Built by Pranav Prakash Vashishtha &middot; <a href="{{ url_for('main.about') }}">About QPaper</a></p>
+    </footer>
   </main>
 
 </div>
