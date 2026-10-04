@@ -125,6 +125,8 @@ class BaseLLMClient(ABC):
     used_fallback: bool = False
     circuit_breaker_tripped: bool = False
     rate_limited: bool = False
+    last_finish_reason: str = ""
+    last_tokens_used: int = 0
 
     @abstractmethod
     def generate_text(
@@ -135,6 +137,8 @@ class BaseLLMClient(ABC):
         temperature: float = 0.2,
         max_tokens: int = 500,
         check_cancelled: Any | None = None,
+        allow_partial: bool = False,
+        **kwargs: Any,
     ) -> str:
         """Generate a text response from a prompt."""
 
@@ -248,6 +252,8 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
         temperature: float = 0.2,
         max_tokens: int = 500,
         check_cancelled: Any | None = None,
+        allow_partial: bool = False,
+        **kwargs: Any,
     ) -> str:
         if check_cancelled and check_cancelled():
             raise GenerationCancelledError("Generation cancelled before LLM call")
@@ -394,6 +400,8 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
                 finish_reason = str(choices[0].get("finish_reason") or "") if choices else ""
 
                 content = self._extract_content(data)
+                self.last_finish_reason = finish_reason
+                self.last_tokens_used = int(real_tokens) if real_tokens is not None else (est_prompt_tokens + (len(content) // 4))
 
                 # Commit actual tokens if provided, else prompt + completion estimate
                 if real_tokens is not None:
@@ -402,7 +410,10 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
                     self.token_pacer.commit(res_id, est_prompt_tokens + (len(content) // 4))
 
                 if finish_reason == "length":
-                    logger.warning("LLM response finished with finish_reason='length' (truncated); treating call as failure.")
+                    logger.warning("LLM response finished with finish_reason='length' (truncated).")
+                    if allow_partial and content:
+                        self.used_fallback = False
+                        return content.strip()
                     self.used_fallback = True
                     return LocalFallbackLLMClient().generate_text(
                         prompt, system_prompt=system_prompt, temperature=temperature, max_tokens=max_tokens

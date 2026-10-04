@@ -1,6 +1,7 @@
 """Tests for token pacing, max_tokens, finish_reason, non-tripping 429, chunked generation, and backup questions retry."""
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -12,6 +13,7 @@ import requests
 from backend.ai.hybrid_engine import generate_question_batch, regenerate_fallback_questions
 from backend.ai.llm_client import (
     GLOBAL_TOKEN_PACER,
+    BaseLLMClient,
     GenerationCancelledError,
     LocalFallbackLLMClient,
     OpenAICompatibleLLMClient,
@@ -354,6 +356,7 @@ def test_chunked_generation_with_time_limit(monkeypatch: pytest.MonkeyPatch) -> 
     )
 
     clock = [100.0]
+    monkeypatch.setenv("LLM_BATCH_SIZE", "1")
     monkeypatch.setattr("time.monotonic", lambda: clock[0])
     monkeypatch.setattr("backend.ai.hybrid_engine.time.monotonic", lambda: clock[0])
     monkeypatch.setattr("time.sleep", lambda s: None)
@@ -610,8 +613,9 @@ def test_cancel_during_429_retry_after_sleep_stops_within_2s() -> None:
     assert duration < 2.0
 
 
-def test_cancel_during_retry_backup_flow() -> None:
+def test_cancel_during_retry_backup_flow(monkeypatch: pytest.MonkeyPatch) -> None:
     """Cancellation callback is honoured in regenerate_fallback_questions."""
+    monkeypatch.setenv("LLM_BATCH_SIZE", "1")
     questions = [
         QuestionModel(
             id=f"q{i}",
@@ -879,3 +883,665 @@ def test_progress_bar_styling_var_accent(client) -> None:
     assert "var(--accent, #4f8ef7)" in resp.text
     assert 'id="generate-progress-bar"' in resp.text
     assert 'id="generate-progress-container"' in resp.text
+
+
+def test_batch_of_4_returns_4_valid_items_one_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Batch of 4 returns 4 valid items -> 1 call, all tagged 'llm'."""
+    monkeypatch.setenv("LLM_BATCH_SIZE", "4")
+    req = QuestionGenerationRequest(
+        subject="Mathematics",
+        syllabus={"units": [{"name": "Calculus", "topics": ["Limits", "Derivatives", "Integrals", "Series"]}]},
+        blueprint={
+            "subject": "Mathematics",
+            "total_marks": 20,
+            "sections": [{
+                "name": "Section A",
+                "question_type": "SHORT_ANSWER",
+                "marks_per_question": 5,
+                "required_question_count": 4,
+            }],
+        },
+        question_count=4,
+        existing_questions=[],
+    )
+
+    call_count = 0
+    class Batch4Client(BaseLLMClient):
+        def generate_text(self, prompt: str, **kwargs: Any) -> str:
+            nonlocal call_count
+            call_count += 1
+            return json.dumps([
+                {"index": 1, "question": "Evaluate the limit of sin(x)/x as x approaches 0."},
+                {"index": 2, "question": "Find the derivative of f(x) = x^3 - 4x + 1."},
+                {"index": 3, "question": "Calculate the definite integral of e^x from 0 to 1."},
+                {"index": 4, "question": "Determine if the harmonic series converges or diverges."},
+            ])
+
+    monkeypatch.setattr("backend.ai.hybrid_engine.get_llm_client", lambda: Batch4Client())
+    questions = generate_question_batch(req)
+
+    assert len(questions) == 4
+    assert call_count == 1
+    assert all(q.source == "hybrid" for q in questions)
+    assert all(q.metadata.get("generation_source") == "llm" for q in questions)
+    assert all(q.metadata.get("used_local_fallback") is False for q in questions)
+    assert all(q.validation_status == "valid" for q in questions)
+
+
+def test_batch_invalid_and_duplicate_items_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Array with 1 invalid and 1 duplicate item -> only those 2 retried, others untouched."""
+    monkeypatch.setenv("LLM_BATCH_SIZE", "4")
+    req = QuestionGenerationRequest(
+        subject="Mathematics",
+        syllabus={"units": [{"name": "Algebra", "topics": ["Matrices", "Vectors", "Determinants", "Eigenvalues"]}]},
+        blueprint={
+            "subject": "Mathematics",
+            "total_marks": 20,
+            "sections": [{
+                "name": "Section A",
+                "question_type": "SHORT_ANSWER",
+                "marks_per_question": 5,
+                "required_question_count": 4,
+            }],
+        },
+        question_count=4,
+        existing_questions=[],
+    )
+
+    calls = []
+    class RetryClient(BaseLLMClient):
+        def generate_text(self, prompt: str, **kwargs: Any) -> str:
+            calls.append(prompt)
+            if len(calls) == 1:
+                return json.dumps([
+                    {"index": 1, "question": "Explain matrix multiplication properties."},
+                    {"index": 2, "question": ""},  # invalid (empty)
+                    {"index": 3, "question": "Explain matrix multiplication properties."},  # duplicate of index 1
+                    {"index": 4, "question": "Define the concept of eigenvalues in linear algebra."},
+                ])
+            # Retry call for items 2 and 3:
+            return json.dumps([
+                {"index": 1, "question": "Explain the geometric interpretation of dot products of vectors."},
+                {"index": 2, "question": "Calculate the determinant of a 2x2 matrix."},
+            ])
+
+    monkeypatch.setattr("backend.ai.hybrid_engine.get_llm_client", lambda: RetryClient())
+    questions = generate_question_batch(req)
+
+    assert len(questions) == 4
+    assert len(calls) == 2  # 1 initial batch + 1 retry batch
+    assert all(q.metadata.get("generation_source") == "llm" for q in questions)
+    assert len({q.question_text for q in questions}) == 4  # All 4 unique
+
+
+def test_batch_truncated_json_salvage_and_halves_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Truncated JSON -> salvage complete items, batch size halves."""
+    monkeypatch.setenv("LLM_BATCH_SIZE", "4")
+    req = QuestionGenerationRequest(
+        subject="Physics",
+        syllabus={"units": [{"name": "Mechanics", "topics": ["Kinematics", "Dynamics", "Work", "Energy"]}]},
+        blueprint={
+            "subject": "Physics",
+            "total_marks": 20,
+            "sections": [{
+                "name": "Section A",
+                "question_type": "SHORT_ANSWER",
+                "marks_per_question": 5,
+                "required_question_count": 4,
+            }],
+        },
+        question_count=4,
+        existing_questions=[],
+    )
+
+    calls = 0
+    class TruncatedClient(BaseLLMClient):
+        def generate_text(self, prompt: str, **kwargs: Any) -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                self.last_finish_reason = "length"
+                # Incomplete JSON truncated mid-stream after item 2
+                return (
+                    '[\n'
+                    '  {"index": 1, "question": "Derive the kinematic equations for constant acceleration."},\n'
+                    '  {"index": 2, "question": "State Newton\'s second law of motion with unit analysis."},\n'
+                    '  {"index": 3, "question": "Explain the work-energy'
+                )
+            # Retry call completes the remaining items
+            self.last_finish_reason = "stop"
+            return json.dumps([
+                {"index": 1, "question": "State the work-energy theorem and discuss its implications."},
+                {"index": 2, "question": "Explain conservation of mechanical energy in isolated systems."},
+            ])
+
+    monkeypatch.setattr("backend.ai.hybrid_engine.get_llm_client", lambda: TruncatedClient())
+    questions = generate_question_batch(req)
+
+    assert len(questions) == 4
+    # Item 1 and 2 salvaged from truncated stream
+    assert "constant acceleration" in questions[0].question_text
+    assert "Newton's second law" in questions[1].question_text
+    # Item 3 and 4 generated in retry
+    assert "work-energy" in questions[2].question_text.lower()
+    assert "mechanical energy" in questions[3].question_text.lower()
+    assert all(q.metadata.get("generation_source") == "llm" for q in questions)
+
+
+def test_batch_size_one_rollback_regression(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LLM_BATCH_SIZE=1 -> identical call count and results to the old path (regression)."""
+    monkeypatch.setenv("LLM_BATCH_SIZE", "1")
+    req = QuestionGenerationRequest(
+        subject="Computer Science",
+        syllabus={"units": [{"name": "Unit 1", "topics": ["Process", "Thread"]}]},
+        blueprint={
+            "subject": "Computer Science",
+            "total_marks": 10,
+            "sections": [{
+                "name": "Section A",
+                "question_type": "SHORT_ANSWER",
+                "marks_per_question": 5,
+                "required_question_count": 2,
+                "bloom_level": "UNDERSTAND",
+            }],
+        },
+        question_count=2,
+        existing_questions=[],
+    )
+
+    call_count = 0
+    class SingleCallClient(BaseLLMClient):
+        def generate_text(self, prompt: str, **kwargs: Any) -> str:
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                return "Describe how processes manage virtual address spaces in modern operating systems."
+            return "Analyze thread synchronization mechanisms and mutual exclusion primitives."
+
+    monkeypatch.setattr("backend.ai.hybrid_engine.get_llm_client", lambda: SingleCallClient())
+    questions = generate_question_batch(req)
+
+    assert len(questions) == 2
+    assert call_count == 2
+    assert "processes" in questions[0].question_text.lower()
+    assert "thread" in questions[1].question_text.lower()
+
+
+def test_mcq_never_mixed_with_other_types(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MCQ never mixed with other types; each question keeps its own topic/unit/Bloom."""
+    monkeypatch.setenv("LLM_BATCH_SIZE", "4")
+    req = QuestionGenerationRequest(
+        subject="Chemistry",
+        syllabus={"units": [{"name": "Organic", "topics": ["Alkanes", "Alkenes", "Alkynes", "Benzene"]}]},
+        blueprint={
+            "subject": "Chemistry",
+            "total_marks": 12,
+            "sections": [
+                {
+                    "name": "Section A",
+                    "question_type": "MCQ",
+                    "marks_per_question": 1,
+                    "required_question_count": 2,
+                },
+                {
+                    "name": "Section B",
+                    "question_type": "SHORT_ANSWER",
+                    "marks_per_question": 5,
+                    "required_question_count": 2,
+                },
+            ],
+        },
+        question_count=4,
+        existing_questions=[],
+    )
+
+    batch_prompts = []
+    class MixedCheckClient(BaseLLMClient):
+        def generate_text(self, prompt: str, **kwargs: Any) -> str:
+            batch_prompts.append(prompt)
+            if "multiple choice questions (MCQs)" in prompt:
+                return json.dumps([
+                    {
+                        "index": 1,
+                        "question": "Which alkane has the formula CH4?",
+                        "options": ["A) Methane", "B) Ethane", "C) Propane", "D) Butane"],
+                        "correct_answer": "A) Methane",
+                        "explanation": "Methane is CH4.",
+                    },
+                    {
+                        "index": 2,
+                        "question": "Which alkene contains a double bond?",
+                        "options": ["A) Ethene", "B) Ethane", "C) Methane", "D) Propane"],
+                        "correct_answer": "A) Ethene",
+                        "explanation": "Ethene is C2H4.",
+                    },
+                ])
+            else:
+                return json.dumps([
+                    {"index": 1, "question": "Describe the hybridization of alkynes."},
+                    {"index": 2, "question": "Explain the aromatic stability of benzene."},
+                ])
+
+    monkeypatch.setattr("backend.ai.hybrid_engine.get_llm_client", lambda: MixedCheckClient())
+    questions = generate_question_batch(req)
+
+    assert len(questions) == 4
+    assert len(batch_prompts) == 2
+    assert "multiple choice questions" in batch_prompts[0]
+    assert "concise exam questions" in batch_prompts[1]
+    assert questions[0].question_type == "MCQ"
+    assert questions[1].question_type == "MCQ"
+    assert questions[2].question_type == "SHORT_ANSWER"
+    assert questions[3].question_type == "SHORT_ANSWER"
+
+
+def test_batch_cancel_stops_promptly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancel mid-batch stops within ~2s."""
+    monkeypatch.setenv("LLM_BATCH_SIZE", "4")
+    req = QuestionGenerationRequest(
+        subject="Physics",
+        syllabus={"units": [{"name": "Optics", "topics": ["Reflection", "Refraction", "Diffraction", "Polarization"]}]},
+        blueprint={
+            "subject": "Physics",
+            "total_marks": 20,
+            "sections": [{
+                "name": "Section A",
+                "question_type": "SHORT_ANSWER",
+                "marks_per_question": 5,
+                "required_question_count": 4,
+            }],
+        },
+        question_count=4,
+        existing_questions=[],
+    )
+
+    cancelled = True
+    def check_canc():
+        return cancelled
+
+    start = time.monotonic()
+    questions = generate_question_batch(req, check_cancelled=check_canc)
+    duration = time.monotonic() - start
+
+    assert duration < 2.0
+    assert len(questions) == 0
+
+
+def test_batch_token_pacer_and_429_handling() -> None:
+    """TokenPacer reservation corrected by usage; 429 retried once without tripping breaker."""
+    pacer = TokenPacer(tpm_limit=6000)
+    client = OpenAICompatibleLLMClient(
+        provider="groq",
+        api_key="test-key",
+        model="llama-3.3-70b-versatile",
+        token_pacer=pacer,
+    )
+
+    class Mock429ThenSuccess:
+        call_count = 0
+        def __call__(self, url, headers, json, timeout):
+            self.call_count += 1
+            class Resp:
+                def raise_for_status(self): pass
+            if self.call_count == 1:
+                r = Resp()
+                r.status_code = 429
+                r.headers = {"Retry-After": "1"}
+                r.text = "Rate limited"
+                def rfs(): raise requests.HTTPError("429")
+                r.raise_for_status = rfs
+                r.json = lambda: {"error": {"message": "Rate limited"}}
+                return r
+            r = Resp()
+            r.status_code = 200
+            r.headers = {}
+            r.json = lambda: {
+                "choices": [{"message": {"content": '[{"index": 1, "question": "Sample?"}]'}, "finish_reason": "stop"}],
+                "usage": {"total_tokens": 120},
+            }
+            return r
+
+    mock_post = Mock429ThenSuccess()
+    with mock.patch("backend.ai.llm_client.requests.post", side_effect=mock_post):
+        with mock.patch("backend.ai.llm_client.time.sleep", return_value=None):
+            res = client.generate_text("Batch prompt", max_tokens=1000)
+
+    assert mock_post.call_count == 2
+    assert client.circuit_breaker_tripped is False
+    assert client.used_fallback is False
+    assert pacer.current_tokens_used() == 120
+
+
+def test_regenerate_fallback_questions_batched(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retry-backup uses batches and touches only fallback questions."""
+    monkeypatch.setenv("LLM_BATCH_SIZE", "4")
+    q_llm = QuestionModel(
+        id="q1",
+        question_text="Preserved LLM question.",
+        question_type="SHORT_ANSWER",
+        marks=5,
+        section_name="Section A",
+        question_number=1,
+        unit="Unit 1",
+        topic="Topic 1",
+        source="hybrid",
+        validation_status="valid",
+        metadata={"generation_source": "llm", "used_local_fallback": False},
+    )
+    q_fb1 = QuestionModel(
+        id="q2",
+        question_text="Fallback question 1.",
+        question_type="SHORT_ANSWER",
+        marks=5,
+        section_name="Section A",
+        question_number=2,
+        unit="Unit 1",
+        topic="Topic 2",
+        source="hybrid",
+        validation_status="valid",
+        metadata={"generation_source": "fallback", "used_local_fallback": True},
+    )
+    q_fb2 = QuestionModel(
+        id="q3",
+        question_text="Fallback question 2.",
+        question_type="SHORT_ANSWER",
+        marks=5,
+        section_name="Section A",
+        question_number=3,
+        unit="Unit 1",
+        topic="Topic 3",
+        source="hybrid",
+        validation_status="valid",
+        metadata={"generation_source": "fallback", "used_local_fallback": True},
+    )
+
+    questions = [q_llm, q_fb1, q_fb2]
+    blueprint = {"subject": "Physics", "sections": [{"name": "Section A", "required_question_count": 3}]}
+    syllabus = {"units": [{"name": "Unit 1", "topics": ["Topic 1", "Topic 2", "Topic 3"]}]}
+
+    call_count = 0
+    class BatchFallbackClient(BaseLLMClient):
+        def generate_text(self, prompt: str, **kwargs: Any) -> str:
+            nonlocal call_count
+            call_count += 1
+            return json.dumps([
+                {"index": 1, "question": "Analyze harmonic motion and resonance frequencies in Topic 2."},
+                {"index": 2, "question": "Calculate thermodynamic efficiency of a Carnot engine in Topic 3."},
+            ])
+
+    monkeypatch.setattr("backend.ai.hybrid_engine.get_llm_client", lambda: BatchFallbackClient())
+    updated, retried, succeeded = regenerate_fallback_questions(questions, blueprint, syllabus)
+
+    assert call_count == 1  # 2 fallback items batched into 1 LLM call
+    assert retried == 2
+    assert succeeded == 2
+    assert updated[0].question_text == "Preserved LLM question."
+    assert updated[0].metadata["generation_source"] == "llm"
+    assert "Topic 2" in updated[1].question_text
+    assert updated[1].metadata["generation_source"] == "llm"
+    assert "Topic 3" in updated[2].question_text
+    assert updated[2].metadata["generation_source"] == "llm"
+
+
+def test_twenty_seven_question_paper_makes_seven_to_nine_calls_with_bank(monkeypatch: pytest.MonkeyPatch) -> None:
+    """27-question paper at LLM_BATCH_SIZE=4 makes roughly 7-9 calls; bank hits don't shrink batches."""
+    monkeypatch.setenv("LLM_BATCH_SIZE", "4")
+    bank_questions = [
+        QuestionModel(
+            id="bank-mcq-1",
+            subject="Mathematics",
+            question_text="Bank MCQ question on limits?",
+            question_type="MCQ",
+            marks=1,
+            unit="Unit 1",
+            topic="Limits",
+            difficulty="MEDIUM",
+            bloom_level="UNDERSTAND",
+            options=["A) 1", "B) 2", "C) 3", "D) 4"],
+            correct_answer="A) 1",
+            validation_status="valid",
+        ),
+        QuestionModel(
+            id="bank-sa-1",
+            subject="Mathematics",
+            question_text="Bank Short Answer question on matrices.",
+            question_type="SHORT_ANSWER",
+            marks=5,
+            unit="Unit 2",
+            topic="Matrices",
+            difficulty="MEDIUM",
+            bloom_level="UNDERSTAND",
+            validation_status="valid",
+        ),
+    ]
+
+    req = QuestionGenerationRequest(
+        subject="Mathematics",
+        syllabus={
+            "units": [
+                {"name": "Unit 1", "topics": ["Limits", "Derivatives", "Continuity", "Integrals"]},
+                {"name": "Unit 2", "topics": ["Matrices", "Vectors", "Determinants", "Eigenvalues"]},
+                {"name": "Unit 3", "topics": ["Geometry", "Algebra", "Probability", "Statistics"]},
+            ]
+        },
+        blueprint={
+            "subject": "Mathematics",
+            "total_marks": 130,
+            "sections": [
+                {
+                    "name": "Section A",
+                    "question_type": "MCQ",
+                    "marks_per_question": 1,
+                    "required_question_count": 10,
+                    "difficulty": "MEDIUM",
+                    "bloom_level": "UNDERSTAND",
+                },
+                {
+                    "name": "Section B",
+                    "question_type": "SHORT_ANSWER",
+                    "marks_per_question": 5,
+                    "required_question_count": 10,
+                    "difficulty": "MEDIUM",
+                    "bloom_level": "UNDERSTAND",
+                },
+                {
+                    "name": "Section C",
+                    "question_type": "LONG_ANSWER",
+                    "marks_per_question": 10,
+                    "required_question_count": 7,
+                    "difficulty": "MEDIUM",
+                    "bloom_level": "UNDERSTAND",
+                },
+            ],
+        },
+        question_count=27,
+        existing_questions=[q.model_dump() for q in bank_questions],
+    )
+
+    distinct_templates = [
+        "Differentiate between {t} and auxiliary algebraic structures.",
+        "Formulate a rigorous proof involving {t} and boundary constraints.",
+        "Derive the fundamental relationship between {t} and matrix representations.",
+        "Analyze the asymptotic behavior of {t} in numerical simulations.",
+        "Compute the eigenvalues associated with the linear transformation of {t}.",
+        "Evaluate the continuity conditions necessary for applying {t}.",
+        "Construct an orthogonal basis using principles derived from {t}.",
+        "Demonstrate how {t} simplifies tensor contraction in differential forms.",
+        "Explain the geometric significance of curvature associated with {t}.",
+        "Investigate the spectral decomposition properties of operators in {t}.",
+        "Synthesize the topological invariants preserved under continuous deformation of {t}.",
+        "Calculate the gradient flow dynamics governed by potential functions of {t}.",
+        "Determine the convergence radius for power series expansions of {t}.",
+        "Compare deterministic and stochastic approaches to modeling {t}.",
+        "Illustrate the application of Green theorem to closed boundaries in {t}.",
+        "Establish the necessary and sufficient conditions for invertibility in {t}.",
+        "Examine Hamiltonian mechanics formulations utilizing coordinate transforms of {t}.",
+        "Verify the Cauchy Riemann equations for analytic functions related to {t}.",
+        "Outline the algorithmic complexity of computing determinants in {t}.",
+        "Describe Fourier transform dualities emerging from symmetrical structures in {t}.",
+        "Assess variational principles applied to optimization problems in {t}.",
+        "Characterize singularity classifications occurring in the state space of {t}.",
+        "Solve boundary value differential systems incorporating parameters from {t}.",
+        "Interpret physical manifestations of conserved quantities related to {t}.",
+        "Explore non Euclidean geometric projections that preserve angular metrics of {t}.",
+        "Develop asymptotic expansions for perturbational analysis in {t}.",
+        "Generalize the mean value theorem to multivariate functions involving {t}.",
+        "Identify critical points and Morse index classifications for functions in {t}.",
+        "State the fundamental properties and applications of {t} in analysis.",
+        "Discuss the historical development and modern importance of {t}.",
+    ]
+
+    llm_calls = 0
+    tmpl_counter = 0
+
+    class CountingFakeClient(BaseLLMClient):
+        def generate_text(self, prompt: str, **kwargs: Any) -> str:
+            nonlocal llm_calls, tmpl_counter
+            llm_calls += 1
+            lines = [line for line in prompt.splitlines() if "<DATA>Topic:" in line]
+            topics = [line.split("<DATA>Topic:")[1].split("</DATA>")[0].strip() for line in lines]
+            items = []
+            for i, t in enumerate(topics):
+                tmpl = distinct_templates[tmpl_counter % len(distinct_templates)]
+                tmpl_counter += 1
+                q_text = tmpl.format(t=t)
+                if "multiple choice questions (MCQs)" in prompt:
+                    items.append({
+                        "index": i + 1,
+                        "question": q_text + "?",
+                        "options": [
+                            f"A) True regarding {t}",
+                            f"B) False regarding {t}",
+                            f"C) Undefined in {t}",
+                            f"D) Independent of {t}",
+                        ],
+                        "correct_answer": f"A) True regarding {t}",
+                        "explanation": f"Explanation for {t}.",
+                    })
+                else:
+                    items.append({
+                        "index": i + 1,
+                        "question": q_text,
+                    })
+            return json.dumps(items)
+
+    monkeypatch.setattr("backend.ai.hybrid_engine.get_llm_client", lambda: CountingFakeClient())
+    questions = generate_question_batch(req)
+
+    assert len(questions) == 27
+    bank_qs = [q for q in questions if q.metadata.get("generation_source") == "bank"]
+    assert len(bank_qs) == 2
+    assert 7 <= llm_calls <= 9
+    assert llm_calls == 8
+
+
+def test_batch_results_land_in_original_slot_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Non-adjacent slots batched together land back precisely in their original slot positions."""
+    monkeypatch.setenv("LLM_BATCH_SIZE", "4")
+    # Interleaved blueprint: Section A (MCQ, 1m), Section B (SA, 5m), Section C (MCQ, 1m)
+    req = QuestionGenerationRequest(
+        subject="Mathematics",
+        syllabus={
+            "units": [
+                {"name": "Unit 1", "topics": ["Limits", "Derivatives", "Integrals"]},
+                {"name": "Unit 2", "topics": ["Matrices", "Determinants"]},
+            ]
+        },
+        blueprint={
+            "subject": "Mathematics",
+            "total_marks": 19,
+            "sections": [
+                {
+                    "name": "Section A",
+                    "question_type": "MCQ",
+                    "marks_per_question": 1,
+                    "required_question_count": 2,
+                    "difficulty": "EASY",
+                    "bloom_level": "REMEMBER",
+                },
+                {
+                    "name": "Section B",
+                    "question_type": "SHORT_ANSWER",
+                    "marks_per_question": 5,
+                    "required_question_count": 3,
+                    "difficulty": "MEDIUM",
+                    "bloom_level": "APPLY",
+                },
+                {
+                    "name": "Section C",
+                    "question_type": "MCQ",
+                    "marks_per_question": 1,
+                    "required_question_count": 2,
+                    "difficulty": "HARD",
+                    "bloom_level": "ANALYZE",
+                },
+            ],
+        },
+        question_count=7,
+        existing_questions=[],
+    )
+
+    class OrderPreservingClient(BaseLLMClient):
+        def generate_text(self, prompt: str, **kwargs: Any) -> str:
+            lines = [line for line in prompt.splitlines() if "<DATA>Topic:" in line]
+            topics = [line.split("<DATA>Topic:")[1].split("</DATA>")[0].strip() for line in lines]
+            items = []
+            for i, t in enumerate(topics):
+                if "multiple choice questions (MCQs)" in prompt:
+                    items.append({
+                        "index": i + 1,
+                        "question": f"MCQ on {t} with unique phrasing?",
+                        "options": ["A) Op 1", "B) Op 2", "C) Op 3", "D) Op 4"],
+                        "correct_answer": "A) Op 1",
+                        "explanation": f"Explanation for {t}",
+                    })
+                else:
+                    items.append({
+                        "index": i + 1,
+                        "question": f"Explain in detail the mathematical significance of {t}.",
+                    })
+            return json.dumps(items)
+
+    monkeypatch.setattr("backend.ai.hybrid_engine.get_llm_client", lambda: OrderPreservingClient())
+    questions = generate_question_batch(req)
+
+    assert len(questions) == 7
+    # Section A (slots 0, 1): MCQ, marks 1, question_number 1 and 2
+    assert questions[0].section_name == "Section A"
+    assert questions[0].question_number == 1
+    assert questions[0].question_type == "MCQ"
+    assert questions[0].marks == 1
+
+    assert questions[1].section_name == "Section A"
+    assert questions[1].question_number == 2
+    assert questions[1].question_type == "MCQ"
+    assert questions[1].marks == 1
+
+    # Section B (slots 2, 3, 4): SHORT_ANSWER, marks 5, question_number 3, 4, 5
+    assert questions[2].section_name == "Section B"
+    assert questions[2].question_number == 3
+    assert questions[2].question_type == "SHORT_ANSWER"
+    assert questions[2].marks == 5
+
+    assert questions[3].section_name == "Section B"
+    assert questions[3].question_number == 4
+    assert questions[3].question_type == "SHORT_ANSWER"
+    assert questions[3].marks == 5
+
+    assert questions[4].section_name == "Section B"
+    assert questions[4].question_number == 5
+    assert questions[4].question_type == "SHORT_ANSWER"
+    assert questions[4].marks == 5
+
+    # Section C (slots 5, 6): MCQ, marks 1, question_number 6, 7
+    assert questions[5].section_name == "Section C"
+    assert questions[5].question_number == 6
+    assert questions[5].question_type == "MCQ"
+    assert questions[5].marks == 1
+
+    assert questions[6].section_name == "Section C"
+    assert questions[6].question_number == 7
+    assert questions[6].question_type == "MCQ"
+    assert questions[6].marks == 1
+
+
