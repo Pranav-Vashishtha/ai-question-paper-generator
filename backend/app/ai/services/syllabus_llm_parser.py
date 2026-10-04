@@ -132,8 +132,9 @@ def _call_groq_llm(prompt: str, timeout: float) -> tuple[str, str, dict[str, Any
     if not api_key:
         raise ValueError("No LLM API key configured.")
 
-    base_url = settings.LLM_BASE_URL.rstrip("/") if settings.LLM_BASE_URL else "https://api.groq.com/openai/v1"
-    model = settings.LLM_MODEL or "llama-3.3-70b-versatile"
+    model = settings.LLM_MODEL or "openai/gpt-oss-120b"
+    if model in ("local-fallback", "local", "mock", ""):
+        model = "openai/gpt-oss-120b"
     min_interval = max(float(getattr(settings, "LLM_MIN_INTERVAL", 2.0)), 2.0)
 
     # Respect pacing delay

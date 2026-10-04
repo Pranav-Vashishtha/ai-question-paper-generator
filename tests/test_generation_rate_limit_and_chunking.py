@@ -1779,7 +1779,7 @@ def test_get_llm_client_auto_detects_provider(monkeypatch) -> None:
     client = get_llm_client()
     assert isinstance(client, OpenAICompatibleLLMClient)
     assert client.provider == "groq"
-    assert client.model == "llama-3.3-70b-versatile"
+    assert client.model == "openai/gpt-oss-120b"
     assert client.api_key == "gsk_test1234567890abcdef"
 
 

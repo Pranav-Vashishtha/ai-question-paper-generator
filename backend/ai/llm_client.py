@@ -498,7 +498,7 @@ def get_llm_client() -> BaseLLMClient:
         if api_key.startswith("gsk_"):
             provider = "groq"
             if model in {"", "local-fallback"}:
-                model = "llama-3.3-70b-versatile"
+                model = "openai/gpt-oss-120b"
         elif api_key.startswith("sk-proj-") or api_key.startswith("sk-"):
             provider = "openai"
             if model in {"", "local-fallback"}:
@@ -514,7 +514,7 @@ def get_llm_client() -> BaseLLMClient:
         return LocalFallbackLLMClient()
 
     if provider == "groq" and model in {"", "local-fallback"}:
-        model = "llama-3.3-70b-versatile"
+        model = "openai/gpt-oss-120b"
 
     return OpenAICompatibleLLMClient(
         provider=provider,
