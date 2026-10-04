@@ -212,6 +212,7 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
         self.min_interval = (
             max(min_interval, configured_interval) if min_interval is not None else configured_interval
         )
+        self.backoff_factor = 2.0
         self._last_call_time = 0.0
         self._reasoning_effort_supported: bool | None = None
 
@@ -226,6 +227,10 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
 
         if self.provider and self.provider not in {"openai", "gemini", "google", "groq"} and not base_url:
             self.base_url = f"https://api.{self.provider}.com/v1"
+
+        if self.provider == "groq" and "70b" in self.model.lower():
+            # Groq free tier limit is 6000 TPM for 70B models
+            self.token_pacer.set_tpm_limit(min(self.token_pacer.tpm_limit, 5500))
 
     def _supports_reasoning_effort(self) -> bool:
         if self._reasoning_effort_supported is not None:
@@ -287,7 +292,7 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
             reservation_tokens, max_wait_seconds=30.0, check_cancelled=check_cancelled
         )
 
-        total_attempts = 2  # 1 initial call + 1 retry for 429/transient error
+        total_attempts = 1 + max(1, getattr(self, "max_retries", 1))  # 1 initial call + retries for 429/transient error
         for attempt in range(total_attempts):
             if check_cancelled and check_cancelled():
                 raise GenerationCancelledError("Generation cancelled")
@@ -343,19 +348,33 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
 
                 if response.status_code == 429:
                     self.rate_limited = True
-                    if attempt == 0:
+                    if attempt < total_attempts - 1:
+                        sleep_time = float(getattr(self, "backoff_factor", 2.0) * (2**attempt))
                         retry_after_hdr = response.headers.get("Retry-After")
-                        sleep_time = 2.0
                         if retry_after_hdr:
                             try:
                                 sleep_time = min(float(retry_after_hdr), 20.0)
                             except (ValueError, TypeError):
-                                sleep_time = 2.0
+                                pass
                         else:
-                            sleep_time = 2.0
-                        sleep_time = min(max(sleep_time, 0.5), 20.0)
+                            import re
+                            try:
+                                body_text = getattr(response, "text", "") or ""
+                                m = re.search(r"try again in ([\d\.]+)s", body_text, re.IGNORECASE)
+                                if m:
+                                    sleep_time = min(float(m.group(1)) + 0.5, 20.0)
+                                else:
+                                    m_ms = re.search(r"try again in ([\d\.]+)ms", body_text, re.IGNORECASE)
+                                    if m_ms:
+                                        sleep_time = min((float(m_ms.group(1)) / 1000.0) + 0.5, 20.0)
+                            except Exception:
+                                pass
+
+                        sleep_time = min(max(sleep_time, 1.0), 20.0)
                         logger.warning(
-                            "HTTP 429 rate limit encountered on attempt 1/2; waiting %.1fs (Retry-After capped at 20s) and retrying once.",
+                            "HTTP 429 rate limit encountered on attempt %d/%d; waiting %.1fs and retrying.",
+                            attempt + 1,
+                            total_attempts,
                             sleep_time,
                         )
                         rem_retry = sleep_time
@@ -369,10 +388,11 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
                             raise GenerationCancelledError("Generation cancelled during Retry-After sleep")
                         continue
                     else:
-                        # 429 persisted after retry: do NOT trip circuit breaker
+                        # 429 persisted after all retries: do NOT trip circuit breaker
                         self.used_fallback = True
                         logger.warning(
-                            "HTTP 429 rate limit persisted after retry; falling back for this call without tripping circuit breaker."
+                            "HTTP 429 rate limit persisted after %d retries; falling back for this call without tripping circuit breaker.",
+                            total_attempts,
                         )
                         self.token_pacer.commit(res_id, est_prompt_tokens)
                         return LocalFallbackLLMClient().generate_text(
