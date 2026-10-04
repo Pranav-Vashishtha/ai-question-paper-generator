@@ -34,3 +34,5 @@ question_paper.db.bak
 .venv/
 __pycache__/
 .pytest_cache/
+
+diff.txt
