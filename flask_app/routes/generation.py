@@ -232,6 +232,15 @@ def generate():
                 _update_session_heartbeat(sid, store)
             return is_canc
 
+        current_batch_holder = [None]
+        def on_batch_progress(meta: dict) -> None:
+            current_batch_holder[0] = meta
+            _update_session_heartbeat(sid, store)
+            s_state = store.get(sid, "generation_state") or {}
+            s_state["current_batch"] = meta
+            s_state["heartbeat_at"] = time.time()
+            store.put(sid, "generation_state", s_state)
+
         # Generate chunk (up to 38s wall-clock time)
         from backend.ai.hybrid_engine import generate_question_batch
         questions = generate_question_batch(
@@ -239,6 +248,7 @@ def generate():
             existing_generated=existing_questions,
             max_wall_clock_seconds=38.0,
             check_cancelled=check_cancelled,
+            progress_callback=on_batch_progress,
         )
 
         completed_count = len(questions)
@@ -290,12 +300,15 @@ def generate():
             latest_state["completed_count"] = completed_count
             latest_state["total_count"] = required_count
             latest_state["heartbeat_at"] = time.time()
+            if current_batch_holder[0]:
+                latest_state["current_batch"] = current_batch_holder[0]
             store.put(sid, "generation_state", latest_state)
             return jsonify({
                 "status": "in_progress",
                 "completed": completed_count,
                 "total": required_count,
                 "progress_percent": pct,
+                "current_batch": current_batch_holder[0],
                 "message": f"Generated {completed_count} of {required_count} questions.",
             })
 
@@ -443,6 +456,29 @@ def cancel_generation():
         "total": total,
         "message": "Generation stopped.",
     })
+
+
+@bp.get("/generate/status")
+def generation_status():
+    """Pollable endpoint for live generation progress, current batch info, and status."""
+    sid = get_sid()
+    store = get_store()
+    if not sid:
+        return jsonify({"status": "idle", "completed": 0, "total": 0})
+    gen_state = store.get(sid, "generation_state") or {}
+    status = gen_state.get("status", "idle")
+    completed = int(gen_state.get("completed_count", 0))
+    total = int(gen_state.get("total_count", 0))
+    current_batch = gen_state.get("current_batch")
+    pct = int(completed / max(total, 1) * 100) if total else 0
+    return jsonify({
+        "status": status,
+        "completed": completed,
+        "total": total,
+        "progress_percent": pct,
+        "current_batch": current_batch,
+    })
+
 
 
 @bp.post("/generate/reset")
@@ -848,6 +884,102 @@ def replace_question():
         "warning": warning_msg,
         "message": final_msg,
     })
+
+
+@bp.post("/review/regenerate-question")
+def regenerate_question():
+    """Regenerate a single question using the LLM for that slot without changing other questions."""
+    from flask_app.utils import validate_csrf
+    if not validate_csrf():
+        return jsonify({"error": "Invalid or missing CSRF token."}), 403
+
+    sid = get_sid()
+    store = get_store()
+    paper = store.get(sid, "assembled_paper") if sid else None
+    blueprint = store.get(sid, "blueprint") if sid else None
+    syllabus = store.get(sid, "syllabus") if sid else None
+    if not paper or not blueprint or not syllabus:
+        return jsonify({"error": "No paper, blueprint, or syllabus found in session."}), 400
+
+    data = request.get_json(silent=True) or {}
+    try:
+        sec_idx = int(data.get("section_idx"))
+        q_idx = int(data.get("question_idx"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid section or question index."}), 400
+
+    sections = paper.get("sections", [])
+    if sec_idx < 0 or sec_idx >= len(sections):
+        return jsonify({"error": "Section index out of range."}), 404
+    questions = sections[sec_idx].get("questions", [])
+    if q_idx < 0 or q_idx >= len(questions):
+        return jsonify({"error": "Question index out of range."}), 404
+
+    target_q = questions[q_idx]
+
+    # Locked slot parameters from current question
+    slot_spec = {
+        "marks": int(target_q.get("marks", 1)),
+        "question_type": str(target_q.get("question_type", "SHORT_ANSWER")).upper(),
+        "unit": str(target_q.get("unit", "")),
+        "topic": str(target_q.get("topic", "")),
+        "difficulty": str(target_q.get("difficulty", "MEDIUM")).upper(),
+        "bloom_level": str(target_q.get("bloom_level", "UNDERSTAND")).upper(),
+        "section_name": target_q.get("section_name", sections[sec_idx].get("title", "")),
+        "question_number": target_q.get("question_number"),
+        "is_alternative": bool(target_q.get("is_alternative", False)),
+        "choice_group_id": target_q.get("choice_group_id") or target_q.get("pair_id"),
+        "slot_id": target_q.get("id"),
+    }
+
+    # Collect other question texts in paper to avoid collisions
+    other_texts = []
+    for s_i, sec in enumerate(sections):
+        for q_i, q in enumerate(sec.get("questions", [])):
+            if s_i == sec_idx and q_i == q_idx:
+                continue
+            txt = q.get("question_text")
+            if txt:
+                other_texts.append(txt)
+
+    from flask_app.utils import get_effective_syllabus
+    selected_units = store.get(sid, "selected_units") if sid else None
+    selected_topics = store.get(sid, "selected_topics") if sid else None
+    effective_syllabus = get_effective_syllabus(syllabus, selected_units, selected_topics)
+    subject_context = blueprint.get("subject", effective_syllabus.get("subject", "General Course"))
+
+    from backend.ai.hybrid_engine import regenerate_single_slot_question
+    new_qm = regenerate_single_slot_question(
+        slot=slot_spec,
+        subject_context=subject_context,
+        syllabus=effective_syllabus,
+        existing_texts=other_texts,
+        old_question_text=target_q.get("question_text"),
+    )
+
+    candidate_dict = new_qm.model_dump()
+    sections[sec_idx]["questions"][q_idx] = candidate_dict
+    store.put(sid, "assembled_paper", paper)
+
+    # Sync generated_questions list
+    gen_qs = store.get(sid, "generated_questions") or []
+    updated_gen = False
+    for i, gq in enumerate(gen_qs):
+        if gq.get("question_text") == target_q.get("question_text") or (gq.get("id") and gq.get("id") == target_q.get("id")):
+            gen_qs[i] = candidate_dict
+            updated_gen = True
+            break
+    if not updated_gen:
+        gen_qs.append(candidate_dict)
+    store.put(sid, "generated_questions", gen_qs)
+    store.delete(sid, "export_artifacts_signature")
+
+    return jsonify({
+        "status": "ok",
+        "question": candidate_dict,
+        "message": f"Q{slot_spec['question_number']} regenerated successfully!",
+    })
+
 
 
 @bp.post("/review/save-paper")

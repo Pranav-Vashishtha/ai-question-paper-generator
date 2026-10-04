@@ -433,7 +433,58 @@ async function resetGeneration() {
     }
 }
 
+var _statusPollTimer = null;
+
+function _formatBatchDetail(batch) {
+    if (!batch) return '';
+    var parts = [];
+    if (batch.section_name) parts.push(batch.section_name);
+    var qCount = batch.batch_size || 1;
+    var qType = batch.question_type ? batch.question_type.replace(/_/g, ' ') : 'Question';
+    parts.push(qCount + ' ' + qType + (qCount > 1 && !qType.endsWith('s') ? 's' : ''));
+    if (batch.topics && batch.topics.length) {
+        var topStr = batch.topics.filter(Boolean).join(', ');
+        if (topStr) parts.push('on ' + topStr);
+    }
+    return '⚡ ' + parts.join(' · ');
+}
+
+function _startStatusPolling() {
+    _stopStatusPolling();
+    _statusPollTimer = setInterval(async function() {
+        if (_generationCancelled) {
+            _stopStatusPolling();
+            return;
+        }
+        try {
+            var sResp = await fetch('/generate/status');
+            if (!sResp.ok) return;
+            var sData = await sResp.json();
+            if (sData.current_batch) {
+                var pDetail = $('#generate-progress-detail');
+                if (pDetail) {
+                    pDetail.textContent = _formatBatchDetail(sData.current_batch);
+                    pDetail.style.display = 'block';
+                }
+            }
+        } catch (_) {}
+    }, 1200);
+}
+
+function _stopStatusPolling() {
+    if (_statusPollTimer) {
+        clearInterval(_statusPollTimer);
+        _statusPollTimer = null;
+    }
+}
+
 function _showStoppedState(completed, total) {
+    _stopStatusPolling();
+    var progressDetail = $('#generate-progress-detail');
+    if (progressDetail) {
+        progressDetail.style.display = 'none';
+        progressDetail.textContent = '';
+    }
     if (_cancelTimeoutTimer) {
         clearTimeout(_cancelTimeoutTimer);
         _cancelTimeoutTimer = null;
@@ -481,6 +532,7 @@ function _showStoppedState(completed, total) {
 
 async function cancelGeneration() {
     _generationCancelled = true;
+    _stopStatusPolling();
     var cancelBtn = $('#cancel-generate-btn');
     var status = $('#generate-status');
     if (cancelBtn) {
@@ -534,6 +586,7 @@ async function _runGenerationStep(restart, isResume) {
     var progressBar = $('#generate-progress-bar');
     var progressLabel = $('#generate-progress-label');
     var progressText = $('#generate-progress-text');
+    var progressDetail = $('#generate-progress-detail');
 
     if (!btn) return;
 
@@ -545,6 +598,8 @@ async function _runGenerationStep(restart, isResume) {
         cancelBtn.textContent = '🛑 Cancel / Stop';
     }
     if (progressContainer) progressContainer.style.display = 'block';
+
+    _startStatusPolling();
 
     try {
         var resp = await fetch('/generate', {
@@ -558,6 +613,8 @@ async function _runGenerationStep(restart, isResume) {
         var data = await resp.json();
 
         if (!resp.ok) {
+            _stopStatusPolling();
+            if (progressDetail) progressDetail.style.display = 'none';
             if (status) status.innerHTML = '<div class="alert alert-error">❌ ' + (data.error || 'Generation failed') + '</div>';
             btn.disabled = false;
             btn.textContent = 'Generate, Validate & Assemble Paper';
@@ -566,8 +623,14 @@ async function _runGenerationStep(restart, isResume) {
         }
 
         if (data.status === 'cancelled' || _generationCancelled) {
+            _stopStatusPolling();
             _showStoppedState(data.completed, data.total);
             return;
+        }
+
+        if (data.current_batch && progressDetail) {
+            progressDetail.textContent = _formatBatchDetail(data.current_batch);
+            progressDetail.style.display = 'block';
         }
 
         if (data.status === 'in_progress') {
@@ -580,12 +643,15 @@ async function _runGenerationStep(restart, isResume) {
                 // Auto-continue fetch loop with next chunk
                 _runGenerationStep(false);
             } else {
+                _stopStatusPolling();
                 _showStoppedState(data.completed, data.total);
             }
             return;
         }
 
         if (data.status === 'completed' || resp.ok) {
+            _stopStatusPolling();
+            if (progressDetail) progressDetail.style.display = 'none';
             if (_cancelTimeoutTimer) clearTimeout(_cancelTimeoutTimer);
             if (progressBar) progressBar.style.width = '100%';
             if (progressText) progressText.textContent = '100%';
@@ -601,6 +667,8 @@ async function _runGenerationStep(restart, isResume) {
             }
         }
     } catch (e) {
+        _stopStatusPolling();
+        if (progressDetail) progressDetail.style.display = 'none';
         if (_generationCancelled) {
             _showStoppedState(0, 0);
             return;
@@ -816,6 +884,105 @@ document.addEventListener('DOMContentLoaded', function() {
 function getCsrfToken() {
     var meta = $('meta[name="csrf-token"]');
     return meta ? meta.getAttribute('content') : '';
+}
+
+async function regenerateSingleQuestion(secIdx, qIdx, btn) {
+    var qEl = $('#q_' + secIdx + '_' + qIdx);
+    if (!qEl) return;
+
+    var origHtml = btn ? btn.innerHTML : '✨ Regenerate';
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner"></span> Regenerating…';
+    }
+
+    try {
+        var resp = await fetch('/review/regenerate-question', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': getCsrfToken()
+            },
+            body: JSON.stringify({
+                section_idx: secIdx,
+                question_idx: qIdx
+            })
+        });
+        var data = await resp.json();
+
+        if (resp.ok && data.question) {
+            var q = data.question;
+
+            // Update DOM data attributes
+            qEl.dataset.text = q.question_text || '';
+            qEl.dataset.options = JSON.stringify(q.options || []);
+            qEl.dataset.answer = q.correct_answer || '';
+            qEl.dataset.difficulty = q.difficulty || 'MEDIUM';
+            qEl.dataset.bloom = q.bloom_level || 'UNDERSTAND';
+            qEl.dataset.source = q.source || 'generated';
+            if (q.marks) qEl.dataset.marks = q.marks;
+            if (q.topic) qEl.dataset.topic = q.topic;
+            if (q.unit) qEl.dataset.unit = q.unit;
+
+            // Update question text DOM
+            var textEl = qEl.querySelector('.q-text');
+            if (textEl) {
+                textEl.textContent = q.question_text || '';
+            }
+
+            // Update MCQ options DOM
+            var existingOpts = qEl.querySelector('.q-options');
+            if (q.options && q.options.length > 0) {
+                var optsHtml = q.options.map(function(opt) {
+                    return '<li>' + _esc(opt) + '</li>';
+                }).join('');
+                if (existingOpts) {
+                    existingOpts.innerHTML = optsHtml;
+                } else {
+                    var headerEl = qEl.querySelector('.question-header');
+                    if (headerEl) {
+                        var ul = document.createElement('ul');
+                        ul.className = 'q-options';
+                        ul.innerHTML = optsHtml;
+                        headerEl.parentNode.insertBefore(ul, headerEl.nextSibling);
+                    }
+                }
+            } else if (existingOpts) {
+                existingOpts.remove();
+            }
+
+            // Update metadata/marks in footer
+            var marksEl = qEl.querySelector('.q-marks');
+            if (marksEl) {
+                var mText = '<strong>' + (q.marks || 1) + ' mark' + (q.marks != 1 ? 's' : '') + '</strong>';
+                if (q.topic) mText += ' · <span style="color:var(--text-muted)">Topic: ' + _esc(q.topic) + '</span>';
+                if (q.difficulty) mText += ' · <span style="color:var(--text-muted)">' + _esc(q.difficulty) + '</span>';
+                if (q.bloom_level) mText += ' · <span style="color:var(--text-muted)">' + _esc(q.bloom_level) + '</span>';
+                marksEl.innerHTML = mText;
+            }
+
+            // Visual feedback highlight animation
+            qEl.style.transition = 'background-color 0.4s ease, box-shadow 0.4s ease';
+            var origBg = qEl.style.backgroundColor;
+            qEl.style.backgroundColor = 'rgba(79, 142, 247, 0.18)';
+            qEl.style.boxShadow = '0 0 12px rgba(79, 142, 247, 0.35)';
+            setTimeout(function() {
+                qEl.style.backgroundColor = origBg || '';
+                qEl.style.boxShadow = '';
+            }, 1400);
+
+            showAlert('✨ ' + (data.message || 'Question regenerated successfully!'), 'success');
+        } else {
+            showAlert('❌ ' + (data.error || 'Failed to regenerate question.'), 'error');
+        }
+    } catch (e) {
+        showAlert('Network error: ' + e.message, 'error');
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+        }
+    }
 }
 
 async function saveQuestionToBank(secIdx, qIdx, btn) {

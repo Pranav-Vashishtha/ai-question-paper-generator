@@ -1545,3 +1545,226 @@ def test_batch_results_land_in_original_slot_order(monkeypatch: pytest.MonkeyPat
     assert questions[6].marks == 1
 
 
+def test_batch_progress_callback_invoked(monkeypatch) -> None:
+    """Verify that progress_callback is invoked with correct batch metadata during batch generation."""
+    from backend.ai.hybrid_engine import generate_question_batch
+    from backend.app.schemas import BlueprintRequest, QuestionGenerationRequest
+
+    bp = BlueprintRequest(
+        subject="Physics",
+        total_marks=2,
+        sections=[{
+            "name": "Section A",
+            "question_type": "MCQ",
+            "required_question_count": 2,
+            "marks_per_question": 1,
+        }],
+    )
+    req = QuestionGenerationRequest(
+        subject="Physics",
+        blueprint=bp,
+        syllabus={"units": [{"name": "Mechanics", "topics": ["Kinematics"]}]},
+    )
+
+    reported_batches = []
+    def on_progress(meta):
+        reported_batches.append(dict(meta))
+
+    class MockBatchClient:
+        def generate_text(self, prompt: str) -> str:
+            return json.dumps([
+                {"index": 1, "question": "Kinematics Q1", "options": ["A", "B", "C", "D"], "answer": "A"},
+                {"index": 2, "question": "Kinematics Q2", "options": ["A", "B", "C", "D"], "answer": "B"},
+            ])
+
+    monkeypatch.setattr("backend.ai.hybrid_engine.get_llm_client", lambda: MockBatchClient())
+    questions = generate_question_batch(req, progress_callback=on_progress)
+
+    assert len(questions) == 2
+    assert len(reported_batches) >= 1
+    assert reported_batches[0]["section_name"] == "Section A"
+    assert reported_batches[0]["question_type"] == "MCQ"
+    assert reported_batches[0]["marks"] == 1
+    assert reported_batches[0]["batch_size"] == 2
+
+
+def test_generate_status_endpoint(client) -> None:
+    """Verify GET /generate/status returns current generation state and batch metadata."""
+    import uuid
+    store = client.application.session_store
+    sid = uuid.uuid4().hex
+
+    with client.session_transaction() as sess:
+        sess["sid"] = sid
+        sess["csrf_token"] = uuid.uuid4().hex
+        sess["owner_id"] = uuid.uuid4().hex
+    
+    store.put(sid, "generation_state", {
+        "status": "in_progress",
+        "completed_count": 5,
+        "total_count": 20,
+        "current_batch": {
+            "section_name": "Section B",
+            "question_type": "SHORT_ANSWER",
+            "marks": 5,
+            "batch_size": 3,
+            "topics": ["Limits"],
+            "completed": 5,
+            "total": 20,
+        },
+    })
+
+    res = client.get("/generate/status")
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["status"] == "in_progress"
+    assert data["completed"] == 5
+    assert data["total"] == 20
+    assert data["progress_percent"] == 25
+    assert data["current_batch"]["section_name"] == "Section B"
+    assert data["current_batch"]["batch_size"] == 3
+
+
+def test_regenerate_single_slot_question(monkeypatch) -> None:
+    """Verify regenerate_single_slot_question locks slot constraints and regenerates valid question."""
+    from backend.ai.hybrid_engine import regenerate_single_slot_question
+
+    slot = {
+        "marks": 5,
+        "question_type": "SHORT_ANSWER",
+        "unit": "Calculus",
+        "topic": "Integrals",
+        "difficulty": "HARD",
+        "bloom_level": "APPLY",
+        "section_name": "Section B",
+        "question_number": 4,
+    }
+
+    class MockSingleClient:
+        def generate_text(self, prompt: str) -> str:
+            assert "Integrals" in prompt
+            return json.dumps({
+                "question": "Evaluate the integral of x*exp(x) dx using integration by parts.",
+            })
+
+    monkeypatch.setattr("backend.ai.hybrid_engine.get_llm_client", lambda: MockSingleClient())
+
+    new_q = regenerate_single_slot_question(
+        slot=slot,
+        subject_context="Mathematics",
+        syllabus={"units": [{"name": "Calculus", "topics": ["Integrals"]}]},
+        existing_texts=["Old different question"],
+        old_question_text="Old Question 4",
+    )
+
+    assert new_q.marks == 5
+    assert new_q.question_type == "SHORT_ANSWER"
+    assert new_q.question_number == 4
+    assert new_q.section_name == "Section B"
+    assert new_q.topic == "Integrals"
+    assert new_q.difficulty == "HARD"
+    assert new_q.bloom_level == "APPLY"
+    assert "integral of x*exp(x)" in new_q.question_text
+
+
+def test_review_regenerate_question_route(client, monkeypatch) -> None:
+    """Verify POST /review/regenerate-question endpoint regenerates target question and updates paper."""
+    import uuid
+    store = client.application.session_store
+    sid = uuid.uuid4().hex
+    csrf = uuid.uuid4().hex
+
+    with client.session_transaction() as sess:
+        sess["sid"] = sid
+        sess["csrf_token"] = csrf
+
+    store.put(sid, "syllabus", {"subject": "Physics", "units": [{"name": "Mechanics", "topics": ["Forces"]}]})
+    store.put(sid, "blueprint", {
+        "subject": "Physics",
+        "total_marks": 10,
+        "sections": [{
+            "name": "Section A",
+            "question_type": "SHORT_ANSWER",
+            "required_question_count": 2,
+            "marks_per_question": 5,
+        }],
+    })
+    store.put(sid, "assembled_paper", {
+        "title": "Physics Exam",
+        "total_marks": 10,
+        "sections": [{
+            "title": "Section A",
+            "questions": [
+                {
+                    "id": "q1",
+                    "question_number": 1,
+                    "question_text": "Original Question 1 about Newton laws",
+                    "question_type": "SHORT_ANSWER",
+                    "marks": 5,
+                    "unit": "Mechanics",
+                    "topic": "Forces",
+                    "difficulty": "MEDIUM",
+                    "bloom_level": "UNDERSTAND",
+                },
+                {
+                    "id": "q2",
+                    "question_number": 2,
+                    "question_text": "Original Question 2 about friction",
+                    "question_type": "SHORT_ANSWER",
+                    "marks": 5,
+                    "unit": "Mechanics",
+                    "topic": "Forces",
+                    "difficulty": "MEDIUM",
+                    "bloom_level": "UNDERSTAND",
+                },
+            ],
+        }],
+    })
+    store.put(sid, "generated_questions", [
+        {"id": "q1", "question_text": "Original Question 1 about Newton laws", "question_number": 1},
+        {"id": "q2", "question_text": "Original Question 2 about friction", "question_number": 2},
+    ])
+
+    class MockRegenClient:
+        def generate_text(self, prompt: str) -> str:
+            return json.dumps({
+                "question": "Newly generated question on Newton second law with acceleration.",
+            })
+
+    monkeypatch.setattr("backend.ai.hybrid_engine.get_llm_client", lambda: MockRegenClient())
+
+    # CSRF missing/invalid check
+    res_no_csrf = client.post(
+        "/review/regenerate-question",
+        json={"section_idx": 0, "question_idx": 0},
+        headers={"X-Suppress-Csrf": "1"},
+    )
+    assert res_no_csrf.status_code == 403
+
+    # Out of range check
+    res_oor = client.post(
+        "/review/regenerate-question",
+        json={"section_idx": 99, "question_idx": 0},
+    )
+    assert res_oor.status_code == 404
+
+    # Successful single question regeneration
+    res = client.post(
+        "/review/regenerate-question",
+        json={"section_idx": 0, "question_idx": 0},
+    )
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["status"] == "ok"
+    assert "Newton second law" in data["question"]["question_text"]
+    assert data["question"]["question_number"] == 1
+    assert data["question"]["marks"] == 5
+
+    # Check store was updated
+    paper = store.get(sid, "assembled_paper")
+    assert paper["sections"][0]["questions"][0]["question_text"] == data["question"]["question_text"]
+    # Question 2 was untouched
+    assert paper["sections"][0]["questions"][1]["question_text"] == "Original Question 2 about friction"
+
+
+

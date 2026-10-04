@@ -623,6 +623,7 @@ def _generate_sequential_slots(
     used_bank_ids: set[str],
     max_wall_clock_seconds: float | None = None,
     check_cancelled: Any | None = None,
+    progress_callback: Any | None = None,
 ) -> list[QuestionModel]:
     """Legacy 1:1 slot generation path when LLM_BATCH_SIZE == 1."""
     res_list: list[QuestionModel] = [r for r in results if r is not None]
@@ -652,6 +653,20 @@ def _generate_sequential_slots(
             slot_type = str(slot.get("question_type", "SHORT_ANSWER")).upper()
             slot_diff = str(slot.get("difficulty", "MEDIUM")).upper()
             slot_bloom = str(slot.get("bloom_level", "UNDERSTAND")).upper()
+
+            if progress_callback:
+                try:
+                    progress_callback({
+                        "section_name": str(slot.get("section_name", "")),
+                        "question_type": slot_type,
+                        "marks": slot_marks,
+                        "batch_size": 1,
+                        "topics": [slot_topic] if slot_topic else [],
+                        "completed": len(res_list),
+                        "total": len(slots),
+                    })
+                except Exception:
+                    pass
 
             retrieved_question: QuestionModel | None = None
             if candidate_bank:
@@ -923,6 +938,7 @@ def generate_question_batch(
     existing_generated: list[QuestionModel | dict[str, Any]] | None = None,
     max_wall_clock_seconds: float | None = None,
     check_cancelled: Any | None = None,
+    progress_callback: Any | None = None,
 ) -> list[QuestionModel]:
     """Generate a batch of questions following the hybrid architecture."""
     if isinstance(request, dict):
@@ -990,6 +1006,7 @@ def generate_question_batch(
             used_bank_ids,
             max_wall_clock_seconds=max_wall_clock_seconds,
             check_cancelled=check_cancelled,
+            progress_callback=progress_callback,
         )
 
     # Step 1: Evaluate question bank retrieval for ALL unfulfilled slots first
@@ -1104,6 +1121,22 @@ def generate_question_batch(
 
                 batch_items = _pick_batch_prefer_distinct_topics(remaining_in_group, current_batch_size)
                 remaining_in_group = [it for it in remaining_in_group if it not in batch_items]
+
+                if progress_callback:
+                    try:
+                        batch_topics = [str(item[1].get("topic", "")) for item in batch_items if item[1].get("topic")]
+                        sec_name = str(batch_items[0][1].get("section_name", "")) or f"Section ({group_type})"
+                        progress_callback({
+                            "section_name": sec_name,
+                            "question_type": group_type,
+                            "marks": group_marks,
+                            "batch_size": len(batch_items),
+                            "topics": batch_topics[:3],
+                            "completed": len([r for r in results if r is not None]),
+                            "total": len(slots),
+                        })
+                    except Exception as _cb_exc:
+                        logger.debug("Progress callback failed: %s", _cb_exc)
 
                 if llm_client is None:
                     llm_client = get_llm_client()
@@ -1557,3 +1590,143 @@ def regenerate_fallback_questions(
         logger.info("Regenerate fallback cancelled via GenerationCancelledError.")
 
     return model_questions, retried_count, succeeded_count
+
+
+def regenerate_single_slot_question(
+    slot: dict[str, Any],
+    subject_context: str,
+    syllabus: dict[str, Any],
+    existing_texts: list[str] | None = None,
+    old_question_text: str | None = None,
+) -> QuestionModel:
+    """Regenerate a single question for a given slot with the LLM, strictly avoiding existing texts and old text."""
+    accepted_texts = list(existing_texts or [])
+    if old_question_text and old_question_text.strip():
+        accepted_texts.append(old_question_text.strip())
+
+    llm_client = get_llm_client()
+    topic = str(slot.get("topic", "")).strip()
+    unit = str(slot.get("unit", "")).strip()
+    q_type = str(slot.get("question_type", "SHORT_ANSWER")).upper()
+    marks = int(slot.get("marks", 5))
+    diff = str(slot.get("difficulty", "MEDIUM")).upper()
+    bloom = str(slot.get("bloom_level", "UNDERSTAND")).upper()
+    sec_name = str(slot.get("section_name", ""))
+    q_num = slot.get("question_number")
+    is_alt = bool(slot.get("is_alternative", False))
+    pair_id = slot.get("choice_group_id") or slot.get("pair_id")
+    slot_id = slot.get("slot_id") or f"q{q_num or 1}"
+
+    is_mcq = (q_type == "MCQ")
+    bloom_verbs = BLOOM_KEYWORDS.get(bloom, [])
+    bloom_guide = f"Bloom level: {bloom} (target action verbs: {', '.join(bloom_verbs[:3])}).\n" if bloom_verbs else ""
+
+    avoid_snippets = [t[:100] for t in accepted_texts[-8:]]
+    avoid_section = ""
+    if avoid_snippets:
+        avoid_list = "\n".join(f"- {s}" for s in avoid_snippets)
+        avoid_section = f"\nExisting questions to avoid duplicating or paraphrasing:\n{avoid_list}\n"
+
+    candidate_qm: QuestionModel | None = None
+
+    if is_mcq:
+        mcq_prompt = (
+            f"Subject: {subject_context}\n"
+            f"Generate one multiple choice question (MCQ) in JSON format strictly within the curriculum of '{subject_context}'.\n"
+            f"Section: {sec_name}\n"
+            f"Topic: {topic}\n"
+            f"Unit: {unit}\n"
+            f"Marks: {marks}\n"
+            f"Difficulty: {diff}\n"
+            f"{bloom_guide}"
+            f"{avoid_section}"
+            "Important constraints:\n"
+            f"- The question and all options must be strictly relevant to '{subject_context}' and '{topic}'.\n"
+            "- Do not duplicate or paraphrase previously generated questions.\n"
+            "- Do not include marks or point allocations like '(1 mark)' in the question text or options.\n"
+            "Return ONLY a valid JSON object with this exact structure:\n"
+            "{\n"
+            '  "question": "Question text ending with a question mark?",\n'
+            '  "options": ["A) First option", "B) Second option", "C) Third option", "D) Fourth option"],\n'
+            '  "correct_answer": "A) First option",\n'
+            '  "explanation": "Brief explanation"\n'
+            "}"
+        )
+        resp = _call_generate_text(llm_client, mcq_prompt, max_tokens=600)
+        parsed = _parse_mcq_response(resp, topic, unit)
+        if parsed:
+            q_text = strip_marks_from_text(parsed["question"])
+            is_dup, _ = is_duplicate(q_text, accepted_texts)
+            if not is_dup:
+                candidate_qm = QuestionModel(
+                    id=str(slot_id),
+                    question_text=q_text,
+                    question_type="MCQ",
+                    marks=marks,
+                    section_name=sec_name,
+                    question_number=q_num,
+                    unit=unit,
+                    topic=topic,
+                    difficulty=diff,
+                    bloom_level=bloom,
+                    is_alternative=is_alt,
+                    choice_group_id=pair_id,
+                    source="hybrid",
+                    options=parsed["options"],
+                    correct_answer=parsed["correct_answer"],
+                    explanation=parsed.get("explanation") or f"Standard explanation for {topic}.",
+                    validation_status="valid",
+                    metadata={"used_local_fallback": False, "generation_source": "llm", "regenerated": True},
+                )
+    else:
+        q_type_str = q_type.replace("_", " ").lower()
+        prompt = (
+            f"Subject: {subject_context}\n"
+            f"Generate one concise exam question strictly within the curriculum of '{subject_context}'.\n"
+            f"Section: {sec_name}\n"
+            f"Question type: {q_type_str}\n"
+            f"Topic: {topic}\n"
+            f"Unit: {unit}\n"
+            f"Marks: {marks}\n"
+            f"Difficulty: {diff}\n"
+            f"{bloom_guide}"
+            f"{avoid_section}"
+            "Important constraints:\n"
+            f"- Strictly relevant to '{subject_context}' and '{topic}'.\n"
+            "- Do not duplicate or paraphrase previously generated questions.\n"
+            "- Do not include marks or point allocations like '(2 marks)' in the text.\n"
+            "Use at most two clear sentences. Do not include an answer, explanation, or heading."
+        )
+        resp = _call_generate_text(llm_client, prompt, max_tokens=400)
+        clean_text = strip_marks_from_text(resp.strip()) if resp and len(resp.strip()) > 15 else ""
+        if clean_text:
+            is_dup, _ = is_duplicate(clean_text, accepted_texts)
+            if not is_dup:
+                candidate_qm = QuestionModel(
+                    id=str(slot_id),
+                    question_text=clean_text,
+                    question_type=q_type,
+                    marks=marks,
+                    section_name=sec_name,
+                    question_number=q_num,
+                    unit=unit,
+                    topic=topic,
+                    difficulty=diff,
+                    bloom_level=bloom,
+                    is_alternative=is_alt,
+                    choice_group_id=pair_id,
+                    source="hybrid",
+                    validation_status="valid",
+                    metadata={"used_local_fallback": False, "generation_source": "llm", "regenerated": True},
+                )
+
+    if candidate_qm is None or not validate_question(candidate_qm, slot=slot).is_valid:
+        # Fallback if LLM failed or generated invalid/duplicate question
+        fb_q = _build_question_from_slot(slot, syllabus, q_num or 1, existing_texts=accepted_texts)
+        fb_q.metadata["used_local_fallback"] = True
+        fb_q.metadata["generation_source"] = "fallback"
+        fb_q.metadata["regenerated"] = True
+        return fb_q
+
+    return candidate_qm
+

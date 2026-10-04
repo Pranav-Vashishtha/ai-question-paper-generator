@@ -61,6 +61,7 @@
       <div style="width:100%;background:var(--border);border-radius:6px;height:12px;overflow:hidden;box-sizing:border-box;">
         <div id="generate-progress-bar" style="width:0%;height:100%;background:var(--accent, #4f8ef7);transition:width 0.3s ease;"></div>
       </div>
+      <div id="generate-progress-detail" style="font-size:0.82rem;color:var(--text-muted);margin-top:0.4rem;display:none;"></div>
     </div>
 
     <div id="generate-status" style="margin-top:.75rem"></div>
@@ -148,6 +149,7 @@
           {% if q.bloom_level %} · <span style="color:var(--text-muted)">{{ q.bloom_level }}</span>{% endif %}
         </div>
         <div class="q-actions">
+          <button type="button" class="btn btn-sm btn-secondary" onclick="regenerateSingleQuestion({{ s_idx }}, {{ q_idx }}, this)" title="Regenerate this specific question with AI">✨ Regenerate</button>
           <button type="button" class="btn btn-sm btn-secondary" onclick="openReplaceModal({{ s_idx }}, {{ q_idx }})">✏ Edit / Replace</button>
           <button type="button" class="btn btn-sm btn-secondary" onclick="saveQuestionToBank({{ s_idx }}, {{ q_idx }}, this)">💾 Save to Bank</button>
         </div>
