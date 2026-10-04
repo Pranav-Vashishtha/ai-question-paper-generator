@@ -278,10 +278,11 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
 
-        # Token pacing reservation
+        # Token pacing reservation: prompt tokens + realistic expected completion tokens
         prompt_len = len(prompt) + (len(system_prompt) if system_prompt else 0)
         est_prompt_tokens = (prompt_len // 4) + 20
-        reservation_tokens = est_prompt_tokens + max_tokens
+        est_completion_tokens = min(max_tokens, 1100)
+        reservation_tokens = est_prompt_tokens + est_completion_tokens
         res_id = self.token_pacer.wait_and_reserve(
             reservation_tokens, max_wait_seconds=30.0, check_cancelled=check_cancelled
         )

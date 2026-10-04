@@ -1125,7 +1125,7 @@ def generate_question_batch(
                 batch_prompt = _build_batch_prompt(
                     subject_context, group_type, group_marks, batch_items, accepted_texts, is_retry=False
                 )
-                max_tokens = min(4096, (700 if is_mcq else 500) * len(batch_items) + 200)
+                max_tokens = min(2500, (450 if is_mcq else 350) * len(batch_items) + 200)
 
                 llm_response = _call_generate_text(
                     llm_client,
@@ -1237,7 +1237,7 @@ def generate_question_batch(
                         retry_prompt = _build_batch_prompt(
                             subject_context, group_type, group_marks, failed_specs, accepted_texts, is_retry=True
                         )
-                        retry_max_tokens = min(4096, (700 if is_mcq else 500) * len(failed_specs) + 200)
+                        retry_max_tokens = min(2500, (450 if is_mcq else 350) * len(failed_specs) + 200)
                         retry_resp = _call_generate_text(
                             llm_client,
                             retry_prompt,
