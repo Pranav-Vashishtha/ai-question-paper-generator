@@ -204,10 +204,20 @@ def generate():
             existing_questions = []
             store.delete(sid, "generated_questions")
             store.delete(sid, "assembled_paper")
+            first_sec = (blueprint.get("sections") or [{}])[0]
+            sec_topics = first_sec.get("topics") or []
             gen_state = {
                 "status": "in_progress",
                 "completed_count": 0,
                 "total_count": required_count,
+                "current_batch": {
+                    "section_name": str(first_sec.get("name") or "Section A"),
+                    "question_type": str(first_sec.get("question_type", "Questions")),
+                    "batch_size": min(5, int(first_sec.get("question_count", 5) or 5)),
+                    "topics": [str(t) for t in sec_topics[:3] if t],
+                    "completed": 0,
+                    "total": required_count,
+                },
                 "started_at": time.time(),
                 "locked_at": time.time(),
                 "heartbeat_at": time.time(),

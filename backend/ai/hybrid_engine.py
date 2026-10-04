@@ -1383,6 +1383,20 @@ def generate_question_batch(
                     batch_accepted,
                     batch_rejected,
                 )
+                if progress_callback:
+                    try:
+                        completed_now = len([r for r in results if r is not None])
+                        progress_callback({
+                            "section_name": sec_name,
+                            "question_type": group_type,
+                            "marks": group_marks,
+                            "batch_size": len(batch_items),
+                            "topics": batch_topics[:3],
+                            "completed": completed_now,
+                            "total": len(slots),
+                        })
+                    except Exception as _cb_exc:
+                        logger.debug("Batch complete progress callback failed: %s", _cb_exc)
     except GenerationCancelledError:
         logger.info("Generation cancelled via GenerationCancelledError; stopping.")
 

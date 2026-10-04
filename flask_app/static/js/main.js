@@ -451,7 +451,7 @@ function _formatBatchDetail(batch) {
 
 function _startStatusPolling() {
     _stopStatusPolling();
-    _statusPollTimer = setInterval(async function() {
+    var pollFn = async function() {
         if (_generationCancelled) {
             _stopStatusPolling();
             return;
@@ -477,7 +477,9 @@ function _startStatusPolling() {
                 if (progressLabel) progressLabel.textContent = 'Generating questions (' + sData.completed + ' of ' + sData.total + ')…';
             }
         } catch (_) {}
-    }, 1000);
+    };
+    pollFn();
+    _statusPollTimer = setInterval(pollFn, 700);
 }
 
 function _stopStatusPolling() {
