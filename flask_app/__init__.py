@@ -106,6 +106,37 @@ def create_app(config_class: type = FlaskConfig) -> Flask:
             }
         }
 
+    # ── Jinja Template Filters ───────────────────────────────────────────────
+    @app.template_filter("localdatetime")
+    def _localdatetime_filter(dt, fmt: str = "%d %b %Y, %I:%M %p"):
+        """Format UTC datetime into user timezone (defaults to Asia/Kolkata / IST)."""
+        if not dt:
+            return "—"
+        try:
+            import os
+            from datetime import datetime, timezone
+            from zoneinfo import ZoneInfo
+            if isinstance(dt, str):
+                try:
+                    dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
+                except Exception:
+                    return dt
+            if isinstance(dt, datetime):
+                tz_name = os.getenv("APP_TIMEZONE", os.getenv("TZ", "Asia/Kolkata"))
+                try:
+                    target_tz = ZoneInfo(tz_name)
+                except Exception:
+                    target_tz = ZoneInfo("Asia/Kolkata")
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                local_dt = dt.astimezone(target_tz)
+                return local_dt.strftime(fmt)
+        except Exception:
+            pass
+        if hasattr(dt, "strftime"):
+            return dt.strftime(fmt)
+        return str(dt)
+
     # ── Blueprints ────────────────────────────────────────────────────────────
     from flask_app.routes.main import bp as main_bp
     from flask_app.routes.syllabus import bp as syllabus_bp

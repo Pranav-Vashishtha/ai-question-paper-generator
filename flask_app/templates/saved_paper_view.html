@@ -6,7 +6,7 @@
   <div>
     <h1>{{ title | e }}</h1>
     <p style="color:var(--text-muted);margin:0">
-      Saved on {{ created_at.strftime('%Y-%m-%d %H:%M') if created_at else '—' }} · Subject: <strong>{{ subject | e }}</strong>
+      Saved on {{ created_at | localdatetime('%d %b %Y, %I:%M %p') }} · Subject: <strong>{{ subject | e }}</strong>
     </p>
   </div>
   <div class="btn-group">

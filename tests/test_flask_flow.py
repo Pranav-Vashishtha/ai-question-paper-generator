@@ -2592,6 +2592,25 @@ def test_server_rejects_section_counts_outside_1_to_30_and_mismatch(client):
         assert len(data["errors"]) > 0
 
 
+def test_localdatetime_filter(app):
+    """Test that localdatetime converts UTC timestamps to Indian Standard Time (Asia/Kolkata)."""
+    from datetime import datetime, timezone
+    filter_fn = app.jinja_env.filters["localdatetime"]
+
+    # 2026-10-04 21:08:00 UTC corresponds to 2026-10-05 02:38:00 IST
+    utc_dt = datetime(2026, 10, 4, 21, 8, 0, tzinfo=timezone.utc)
+    res = filter_fn(utc_dt)
+    assert "05 Oct 2026, 02:38 AM" in res
+
+    # Naive datetime from database (assumed UTC)
+    naive_dt = datetime(2026, 10, 4, 21, 8, 0)
+    res_naive = filter_fn(naive_dt)
+    assert "05 Oct 2026, 02:38 AM" in res_naive
+
+    # None returns dash
+    assert filter_fn(None) == "—"
+
+
 
 
 

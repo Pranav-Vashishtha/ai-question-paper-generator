@@ -52,7 +52,7 @@
           <div style="font-size:0.8rem;color:var(--text-muted);">{{ p.question_count }} questions</div>
         </td>
         <td style="padding:0.85rem 1.2rem;white-space:nowrap;font-size:0.85rem;color:var(--text-muted);">
-          {{ p.created_at.strftime('%Y-%m-%d %H:%M') if p.created_at else '—' }}
+          {{ p.created_at | localdatetime('%d %b %Y, %I:%M %p') }}
         </td>
         <td style="padding:0.85rem 1.2rem;white-space:nowrap;">
           {% if p.fallback_used %}
