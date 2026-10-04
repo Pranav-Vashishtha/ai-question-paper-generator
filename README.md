@@ -2,84 +2,113 @@
 
 Automated, curriculum-aligned exam paper generation with deterministic assessment rules and AI assistance.
 
-## Overview
-This project converts course syllabi into balanced, validated examination papers. It features deterministic validation, local retrieval from a question bank, dynamic blueprint design, and an AI generation engine backed by a local fallback adapter for zero-downtime reliability.
+🌐 **Live Demo**: [https://ai-question-paper-generator-71t1.onrender.com](https://ai-question-paper-generator-71t1.onrender.com)
 
-The user interface is powered by a modern, responsive **Flask** application that directly integrates with the core business logic layer. The legacy FastAPI layer is preserved to support the comprehensive backend test suite.
+---
+
+## Overview
+
+This project converts course syllabi into balanced, validated examination papers. It features deterministic blueprint validation, local retrieval from a verified question bank, dynamic section configuration, and a hybrid generation engine combining Groq LLM inference with a deterministic template fallback for graceful fallback when the LLM is unavailable.
+
+The user interface is powered by a modern, mobile-friendly **Flask** application backed by **PostgreSQL (Neon)** for durable session and paper persistence. A legacy FastAPI layer is maintained for low-level backend integration tests.
+
+---
+
+## How It Works
+
+1. **Upload Syllabus**: Upload course documents (`.txt`, `.pdf`, `.docx`). The Parser v2 extracts course hierarchy, filters non-content sections, and groups curriculum units and topics.
+2. **Choose Units & Topics**: Review the extracted curriculum in an interactive preview, collapse topics, edit titles, and select target units to include.
+3. **Configure Blueprint**: Set exam metadata (duration, total marks, instructions) and configure section blueprints (question types, marks, difficulty, Bloom levels, and OR-choice pairs).
+4. **Generate, Review & Export**: Assemble questions in non-blocking ~40s chunks. Review generated questions, edit or swap individual items, retry backup questions, and export publication-ready papers to PDF, DOCX, or JSON.
 
 ---
 
 ## Features
-- **Secure Syllabus Upload**: Supports `.txt`, `.pdf`, and `.docx` up to 10 MB with automatic text extraction, unit/topic structuring, and learning objective detection.
-- **Configure & Blueprint Designer**: Comprehensive exam metadata configuration (institution, session, exam name, date, duration, instructions, target marks) and section blueprinting (question types, marks per question, Bloom levels, difficulty distributions, and internal choice / OR-pairs).
-- **JS-Driven Dynamic Section Control**: Seamless addition/removal of sections without form resets or page refreshes.
-- **Server-Side Workflow Enforcement**: Guards prevent skipping ahead (e.g. accessing `/export` or `/review` without prerequisite data redirects with descriptive user alerts).
-- **Hybrid Generation Engine**: Prioritizes question bank retrieval, falls back to LLM generation (Groq / Gemini / OpenAI-compatible), and seamlessly switches to local template generation on provider failure.
-- **Provider Failure Transparency**: Network timeouts, 401s, or malformed responses are logged in full server-side while displaying a clean warning banner in the UI without exposing sensitive API keys or raw stack traces.
-- **Question Bank & Multi-Source Import (Phase F1)**:
-  - SQLite database migration adding `subject` and `owner_id` scoping to questions.
-  - Case-insensitive substring matching on subject during paper generation and search.
-  - Fix for empty-filter search returning all available questions.
-  - Manual Question Creation and CSV Batch Import (max 1 MB, up to 1,000 rows) with row-level validation and error reporting.
-  - Browser-scoped question bank isolation via long-lived random `owner_id` in signed HttpOnly cookies.
-- **Unit Selection After Parsing**:
-  - Interactive preview page allowing selective inclusion of syllabus units via checkboxes with "Select All" / "Clear All" helpers.
-  - `POST /upload/select-units` validates indexes (deduplicating and sorting), rejecting empty or invalid indices.
-  - Downstream artifacts (`blueprint`, `assembled_paper`) are cleared automatically if unit selection changes.
-  - Generates a filtered syllabus view passed to blueprint design, slot generation, retrieval, and compliance coverage.
-  - Advisory warning on blueprint validation when unit count is smaller than sections count without blocking.
-  - Unselected units do not count as missing in compliance checks; missing selected units correctly fail coverage.
-  - Saved papers and clean document exports retain and reflect only the selected units.
-- **Session Reset / Start New Paper**:
-  - `POST /reset` endpoint safely cleans the current session file while strictly validating that the SID is entirely hexadecimal.
-  - Preserves persistent browser `owner_id` so archived papers and custom question bank entries are never lost.
-  - Prompts with `"Clears current work. Saved papers are kept."` before wiping active workflow state.
-- **Review Page Customization & Replacement (Phase F2)**:
-  - Per-question actions: **Edit / Replace with my own** and **Save to Bank**.
-  - Slot attribute locking: `marks`, `question_type`, `unit`, and `topic` are strictly locked from the stored slot, never trusted from client payloads.
-  - Automatic `(marks)` suffix stripping via regex post-processing.
-  - Strict duplicate screening against other questions in the paper via TF-IDF cosine similarity (`is_duplicate`).
-  - Bloom distribution warning preservation: alterations warn without blocking teacher adjustments.
-  - Save to bank with duplicate rejection.
-  - UI-only `source: user` badge; exports remain completely clean.
-- **Saved Papers Archive (Phase F3)**:
-  - **Save Paper**: Direct archiving of the active `assembled_paper` (with all user replacements) to SQLite `papers` table.
-  - **Saved Papers Page (`/saved-papers`)**: Browser-scoped archive listing with "Papers are tied to this browser" guidance.
-  - View individual saved papers (`/saved-papers/<id>`) with full layout and questions.
-  - Reusable downloads for saved papers in **PDF**, **DOCX**, and **JSON** reusing core ReportLab / python-docx exporters.
-  - Delete paper (`POST /saved-papers/<id>/delete`) with CSRF protection.
-  - Load saved paper back into active session (`POST /saved-papers/<id>/load`) to resume editing and exporting.
-  - Strict owner scoping: foreign or invalid IDs return HTTP 404 with zero traceback exposure.
-  - Universal CSRF protection enforced across all POST endpoints (`/upload`, `/blueprint/validate`, `/generate`, `/questions/*`, `/review/*`, `/saved-papers/*`).
+
+### 1. Syllabus Parser v2
+- **Multi-Format Extraction**: Ingests `.pdf`, `.docx`, and `.txt` files up to 10 MB (scanned image-only PDFs without text layers are rejected with a clear notice).
+- **Layout & Structure Extraction**: Normalizes headers, footers, and page numbers; detects unit and module boundaries using academic regex patterns.
+- **Intelligent Non-Syllabus Pruning**: Automatically filters out evaluation schemes, practical lists, distribution-of-marks tables, and textbook references.
+- **Class Grouping**: Detects Class XI/XII sections in combined syllabi and labels units accordingly.
+- **Actionable PDF Error Handling**: Detects and displays user-friendly errors for scanned (image-only) PDFs, corrupted documents, and password-protected files.
+- **Parse Caching**: Uses SHA-256 content hashing with the `syllabus_parse_cache` database table to avoid redundant parsing of previously uploaded files.
+- **Optional AI Parsing**: Opt-in LLM curriculum structuring controlled by `SYLLABUS_AI_PARSE` (default `0`, disabled).
+- **Interactive Syllabus Preview**: Edit unit names and topics, toggle collapsible topic lists, and select specific units via checkboxes with "Select All" / "Clear All" helpers.
+
+### 2. Configure & Blueprint Designer
+- **Exam Metadata**: Configure institution, session, course code, duration, total marks, and general instructions.
+- **Dynamic Section Builder**: Add or remove sections dynamically in the UI without page refreshes or form loss.
+- **Cognitive & Quality Controls**: Configure question types (MCQ, Very Short Answer, Short Answer, Descriptive, Numerical, Problem Solving, Case Based, Mixed), marks per question, Bloom's taxonomy distributions, difficulty ratios, and internal choice / OR-pairs.
+- **Instant Validation**: Inline server-side validation checks mark parity, section coverage, and unit distribution before generation proceeds.
+
+### 3. Chunked Generation & State Control
+- **Request Timeout Protection**: Generation runs in ~40-second wall-clock batches, which keeps each request well within the server timeout on cloud platforms like Render.
+- **Real-Time Progress**: Live visual progress bar displaying generated question count and completion percentage.
+- **Graceful Cancellation**: Non-blocking **Stop** control checks cancellation flags during waits and sleeps, halting generation within ~2 seconds while preserving questions generated so far.
+- **Resume & Start Over**: **Resume** continues assembly from saved questions; **Start over** cleanly resets active generation state.
+- **Double-Submit Protection**: Guards prevent duplicate simultaneous generation chunks on rapid button clicks.
+
+### 4. Token-Aware Pacing & Rate Limit Resilience
+- **Sliding Window Pacing (`TokenPacer`)**: Process-wide, thread-safe sliding 60-second window enforcing configurable `LLM_TPM_LIMIT` (default: 6,000 TPM) to stay safely under provider caps.
+- **Usage Reservation**: Pre-call token reservation (prompt estimate + completion ceiling) corrected by actual API token usage after completion.
+- **HTTP 429 Handling**: Parses `Retry-After` headers (capped at 20 s) and retries the call once without tripping the circuit breaker.
+- **Circuit Breaker**: Protects downstream stability against repeated 5xx errors or authentication failures.
+- **Deterministic Fallback Engine**: If the LLM is unavailable, rate-limited, or outputs invalid formatting, the engine seamlessly generates curriculum-aligned questions using deterministic templates.
+
+### 5. Review Page & Backup Question Retry
+- **Generation Source Tagging**: Every question records its origin (`metadata["generation_source"] = "llm" | "fallback"`).
+- **Backup Question Notice**: Review banner clearly indicates when backup questions were used.
+- **Retry Backup Questions**: Dedicated action regenerates **only** fallback questions, preserving slot section, marks, type, and topic while screening against existing paper duplicates.
+- **Per-Question Editing & Replacement**: Edit question text inline or replace with custom questions (locked to slot attributes).
+- **Paper Duplicate Screening**: TF-IDF cosine similarity checking prevents duplicate or paraphrased questions across the paper.
+- **Save to Bank**: Save individual generated or edited questions to the local question bank.
+
+### 6. Question Bank & Multi-Source Import
+- **Browser-Scoped Isolation**: Custom questions and imports are scoped to browser session via persistent `owner_id`.
+- **Subject Filtering**: Case-insensitive substring matching during question bank lookups and paper assembly.
+- **Batch CSV Import**: Import up to 1,000 questions (max 1 MB CSV) with row-level error reporting.
+
+### 7. Saved Papers Archive & Export
+- **Archive Management (`/saved-papers`)**: Save papers to the database, view previous papers, or reload them into an active session.
+- **Multi-Format Export**: Clean downloads in **PDF** (formatted via ReportLab), **DOCX** (via python-docx), and **JSON**.
+- **Owner Scoping**: Saved papers are protected with strict browser owner verification; foreign IDs return 404.
+
+### 8. Mobile Layout & Accessibility
+- **Mobile Layout**: Designed for 375px screens and up, meeting mobile accessibility touch standards (44px tap targets for buttons, inputs, and links).
+
+### 9. About Page (`/about`)
+- Static overview detailing platform architecture, 4-step workflow, technology stack, teacher review advisory, and author profile links (`rel="noopener noreferrer" target="_blank"`).
 
 ---
 
 ## Architecture
 
 ```
-[ User Browser ]
-       │  (HTTP / Signed Cookie: HttpOnly, SameSite=Lax, Session SID + Owner ID)
+[ User Browser (Mobile 375px / Desktop) ]
+       │  (HTTP / Signed HttpOnly Cookie: Session SID + Owner ID)
        ▼
 [ Flask Application (flask_app/) ]
- ├── File-Based Session Store (data/sessions/<sid>.json - atomic, 2h TTL)
- ├── SQLite Database (question_paper.db - Scoped Questions & Saved Papers)
+ ├── Database Session Store (workflow_sessions table - 2h TTL, survives redeploys)
+ ├── PostgreSQL / SQLite Database (workflow_sessions, syllabus_parse_cache, questions, papers)
  ├── Routes:
- │     /upload                  - Syllabus upload & parsing (CSRF protected)
- │     /blueprint               - Blueprint designer & validation (CSRF protected)
- │     /questions               - Question bank, search, manual add & CSV import
- │     /generate                - Full pipeline execution (CSRF protected)
- │     /review                  - Review, edit/replace, save to bank, save paper
- │     /export                  - PDF, DOCX, and JSON paper downloads
- │     /saved-papers            - Saved paper archive, view, download, delete, load
- └── Context Processor & Jinja Templates (Dark theme, responsive workflow sidebar)
+ │     /upload                  - Syllabus upload, Parser v2, unit selection
+ │     /blueprint               - Blueprint designer & live validation
+ │     /questions               - Question bank search, manual add & CSV import
+ │     /generate                - Chunked assembly (~40s), progress & cancel
+ │     /review                  - Review, edit/replace, retry backup questions, save
+ │     /export                  - PDF, DOCX, and JSON exports
+ │     /saved-papers            - Persistent paper archive, view, download, reload
+ │     /about                   - About page & system architecture
+ └── Context Processor & Jinja Templates (Dark theme, responsive layout, 44px targets)
        │  (Direct Python service calls - zero HTTP overhead)
        ▼
-[ Core Business Logic (backend/app/ai/services/ & backend/ai/) ]
- ├── Syllabus Parser (pypdf, python-docx, non-content section ignore filtering)
- ├── Blueprint Engine (marks validation, unit/topic coverage, distribution checking)
- ├── Slot Generator & Paper Assembler (internal choice balancing, duplicate detection)
- ├── Question Bank Retriever (SQLite via SQLAlchemy, owner & subject filtering)
- └── Hybrid Engine & LLM Client (Groq/Gemini with LocalFallback & mark stripping)
+[ Core Business Logic & AI (backend/) ]
+ ├── Parser v2 (Layout extraction, pruning, hash cache, scanned PDF detection)
+ ├── Blueprint Service (Marks parity, Bloom checks, unit-topic round-robin slots)
+ ├── Question Bank Retriever (SQLAlchemy scoped queries by owner & subject)
+ ├── Hybrid Engine (Question bank lookup -> LLM generation -> deterministic fallback)
+ ├── TokenPacer (Process-wide sliding 60s window, 6000 TPM limit, 429 retry-after)
+ └── Exporters (ReportLab PDF, python-docx, JSON)
 ```
 
 ---
@@ -91,17 +120,27 @@ The user interface is powered by a modern, responsive **Flask** application that
 - Virtual environment (`.venv`)
 
 ### 2. Environment Configuration
-Create a `.env` file in the project root (see `.env.example`):
+Create a `.env` file in the project root based on `.env.example`:
 
 ```ini
-# LLM Provider Configuration (e.g. Groq)
+# LLM Provider Configuration
 LLM_PROVIDER=groq
 LLM_API_KEY=your_groq_api_key_here
 LLM_MODEL=openai/gpt-oss-120b
 LLM_BASE_URL=https://api.groq.com/openai/v1
+LLM_TPM_LIMIT=6000
+LLM_MIN_INTERVAL=2.0
+LLM_MAX_RETRIES=1
+LLM_TIMEOUT=20.0
 
-# Database Configuration
-DATABASE_URL=sqlite:///./data/app.db
+# Syllabus Parser Options
+SYLLABUS_AI_PARSE=0
+
+# Session Storage Configuration (db or file)
+SESSION_STORE_BACKEND=db
+
+# Database Configuration (SQLite local, PostgreSQL Neon for production)
+DATABASE_URL=sqlite:///./question_paper.db
 
 # Flask Application Secret Key (Required: 64-char hex string)
 FLASK_SECRET_KEY=generate_with_python_secrets_token_hex_32
@@ -126,7 +165,7 @@ pip install -r requirements.txt
 
 ### Start the Flask Web Application
 ```powershell
-# Using the run script:
+# Using the entrypoint script:
 python run_flask.py
 
 # Or using the Flask CLI:
@@ -136,100 +175,75 @@ Open your browser at `http://127.0.0.1:5000`.
 
 ---
 
-## Workflow Guide
-
-1. **Syllabus Upload (`/upload`)**: Upload your syllabus (`.txt`, `.pdf`, `.docx`). The parser structures units and topics and ignores non-content sections (distribution of marks, practical lists, references).
-2. **Configure & Blueprint (`/blueprint`)**:
-   - Fill in exam metadata (Institution, Session, Course Code, Duration, Total Marks).
-   - Adjust the Section count using the dynamic section input.
-   - Configure question types, marks, Bloom taxonomy, difficulty, and optional OR-pairs.
-   - Click **Validate Blueprint** for instant inline validation feedback.
-3. **Generate & Review (`/review`)**:
-   - Click **Generate, Validate & Assemble Paper**.
-   - Questions are retrieved from the question bank or generated via the LLM.
-   - Edit or replace any question using **✏ Edit / Replace** (locks marks/type to slot, validates MCQ options, checks paper duplicates, preserves Bloom warnings).
-   - Save individual questions to your bank with **💾 Save to Bank**.
-   - Save the finalized paper to your archive with **💾 Save Paper**.
-4. **Saved Papers (`/saved-papers`)**:
-   - Access your browser-archived papers.
-   - View, download as PDF/DOCX/JSON, reload into active session, or delete.
-5. **Export (`/export`)**:
-   - Download the final paper in **PDF**, **DOCX**, or **JSON** format.
-
----
-
 ## Testing
 
-The test suite includes Flask integration tests and backend regression tests:
+Make sure your virtual environment (`.venv`) is activated before running pytest from the repository root (e.g. `.\.venv\Scripts\Activate.ps1` on Windows or `source .venv/bin/activate` on Linux/macOS).
+
+The test suite contains **191 automated tests** covering end-to-end workflows, Parser v2 extraction, blueprint validation, token-aware rate limiting, chunked generation, cancellation, backup question retries, and offline mock safety:
 
 ```powershell
-# Run the complete test suite (89 tests):
-pytest tests/ backend/tests/ -v
+# Run the complete test suite:
+pytest -q
 
 # Run Flask integration & workflow tests:
-pytest tests/test_flask_flow.py -v
+pytest tests/test_flask_flow.py -q
 
-# Run backend core tests:
-pytest backend/tests/ -v
+# Run chunking, token pacing, and rate limit tests:
+pytest tests/test_generation_rate_limit_and_chunking.py -q
+
+# Run syllabus parser tests:
+pytest tests/test_syllabus_pipeline_v2.py -q
 ```
 
-### Test Coverage Highlights:
-- Application startup, homepage rendering, and cookie security flags (`HttpOnly`, `SameSite=Lax`).
-- Server-side step enforcement and redirects.
-- Upload validation (missing file, unsupported extensions, empty file, >10MB limit with 413).
-- Full end-to-end workflow on sample syllabus (Operating Systems: 3 units, 9 topics).
-- Full end-to-end workflow on second syllabus (Data Structures: 4 units, 12 topics).
-- LLM provider failure handling under simulated timeouts, 401 Unauthorized, and malformed responses.
-- Caplog assertions for server-side error logging.
-- Multi-client session isolation.
-- Phase F1: Question bank search, subject filtering, manual creation, CSV import, and owner isolation.
-- Phase F2: Question replacement, slot attribute locking, duplicate screening, Bloom warning preservation, and review UI user badge.
-- Phase F3: Saved papers archiving, owner scoping, 404 on foreign/invalid IDs, clean PDF/DOCX/JSON re-export, and CSRF enforcement across all POST routes.
-- Unit Selection & Session Hardening: Unit subset selection, index deduplication/sorting, non-hex SID rejection, coverage calculations over filtered units, small selection advisory warnings, and session reset.
+### Test Highlights:
+- **Offline Guard**: `conftest.py` autouse fixture clears live API keys and intercepts unmocked external LLM HTTP calls with `RuntimeError`.
+- **Deterministic Chunking & Pacing**: Tests clock-mocked sliding 60s token windows, pre-call reservation adjustments, and chunk timeouts.
+- **Resilient Cancellation**: Verifies cancellation checks within token waits, min-interval sleeps, and retry-after sleeps halt execution within ~2s.
+- **Workflow Integrity**: Full multi-unit syllabus uploads, unit filtering, blueprint validation, question bank owner scoping, and CSRF protection.
 
 ---
 
 ## Deployment (Render)
 
-The application is structured for straightforward deployment as a **Web Service** on [Render](https://render.com/).
+The application is deployed on [Render](https://render.com/) as a Web Service.
 
-### Render Web Service Configuration
+### Render Configuration
 - **Runtime**: Python 3
 - **Build Command**: `pip install -r requirements.txt`
 - **Start Command**:
   ```bash
-  gunicorn "run_flask:app" --workers 1 --timeout 120 --bind 0.0.0.0:$PORT
+  gunicorn "run_flask:app" --workers 1 --threads 4 --timeout 90 --bind 0.0.0.0:$PORT
   ```
 - **Health Check Path**: `/health`
 
 ### Environment Variables on Render
-| Variable | Required | Description | Example |
+| Variable | Required | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `FLASK_SECRET_KEY` | **Yes** | 64-char random hex key for session signing | `python -c "import secrets; print(secrets.token_hex(32))"` |
-| `DATABASE_URL` | No | SQLite default, or Neon external PostgreSQL connection string | `postgresql://user:pass@ep-xyz.neon.tech/dbname` |
-| `SESSION_COOKIE_SECURE` | Recommended | Flags cookies with `Secure` flag over Render's HTTPS | `true` |
-| `LLM_PROVIDER` | No | Remote LLM provider (`groq`, `gemini`, or `local`) | `groq` |
-| `LLM_API_KEY` | If remote | API Key for LLM service | `gsk_...` |
-| `LLM_MODEL` | If remote | Model ID for question generation | `openai/gpt-oss-120b` |
-| `LLM_BASE_URL` | If remote | Base URL for OpenAI-compatible endpoint | `https://api.groq.com/openai/v1` |
-| `LLM_MAX_RETRIES` | No | Maximum retries on HTTP 429 rate limit (default: 1) | `1` |
-| `LLM_TIMEOUT` | No | Request timeout in seconds for LLM HTTP calls (default: 20) | `20` |
-| `LLM_MIN_INTERVAL` | No | Minimum pacing delay between LLM calls in seconds (recommended `2` on Render; default: 0.5) | `2` |
+| `FLASK_SECRET_KEY` | **Yes** | — | 64-char hex key for signed cookies |
+| `DATABASE_URL` | No | `sqlite:///./question_paper.db` | PostgreSQL connection string (e.g. Neon) |
+| `SESSION_STORE_BACKEND` | No | `db` | Session storage engine (`db` for PostgreSQL, `file` for rollback) |
+| `SESSION_COOKIE_SECURE` | Recommended | `false` | Sets `Secure` flag on cookies over HTTPS |
+| `LLM_PROVIDER` | No | `local` | LLM backend (`groq`, `gemini`, or `local`) |
+| `LLM_API_KEY` | If remote | `""` | API Key for LLM service |
+| `LLM_MODEL` | If remote | `local-fallback` | Model identifier (e.g. `openai/gpt-oss-120b`) |
+| `LLM_BASE_URL` | If remote | `""` | Base URL for OpenAI-compatible endpoint |
+| `LLM_TPM_LIMIT` | No | `6000` | Process-wide token budget per 60s sliding window |
+| `LLM_MIN_INTERVAL` | No | `2.0` | Minimum delay in seconds between consecutive LLM calls |
+| `LLM_MAX_RETRIES` | No | `1` | Maximum retries on HTTP 429 before using fallback |
+| `LLM_TIMEOUT` | No | `20.0` | Timeout in seconds for LLM HTTP calls |
+| `SYLLABUS_AI_PARSE` | No | `0` | Enable experimental LLM syllabus structuring (`1` = on, `0` = off) |
 
-> **Note on Generation Duration**: Groq free tier permits ~30 requests/minute. Setting `LLM_MIN_INTERVAL=2` on Render enforces courteous request pacing to avoid rate limits, meaning full paper generation takes slightly longer because of pacing between question slots.
-
-### Database & Migration Behavior
-- **Automatic Migration & Dialect Conversion**: If using Neon (external PostgreSQL via `DATABASE_URL`), any connection string beginning with `postgres://` is automatically normalized to `postgresql://`.
-- **Automatic Seeding**: On a fresh database, tables are created automatically (`init_db`) and default seed questions are populated from `data/sample/question_bank.json`.
-- **Idempotent Updates**: Column additions (`subject`, `owner_id`, `fallback_used`) use dialect-agnostic SQLAlchemy inspection and execute cleanly on both SQLite and PostgreSQL.
-
-### Free-Tier Limits & Considerations
-1. **Cold Starts / Spin-Down**: Render's free tier spins down web services after 15 minutes of inactivity. Incoming requests can take 40–60 seconds to boot the container; the `--timeout 120` flag prevents Gunicorn worker boot timeouts during cold starts.
-2. **Ephemeral Disk**: Local disk storage on the free tier is ephemeral and clears upon container restarts or redeploys. Active working sessions in `data/sessions/` will reset upon redeploy. For permanent persistence, papers should be saved to the database archive via the **Save Paper** button.
-3. **RAM Constraints (512 MB)**: Because machine learning and document parsing libraries (`scikit-learn`, `reportlab`, `pypdf`) load in memory, keeping Gunicorn at `--workers 1` is strongly recommended on the 512 MB free tier to prevent Out-Of-Memory (OOM) errors.
+### Free-Tier Notes & Considerations
+1. **Durable Database Sessions**: Sessions are stored in the database (`workflow_sessions` table in PostgreSQL) with a 2-hour TTL. In-progress workflows survive Render container restarts and redeployments (unlike ephemeral file storage).
+2. **Groq Free-Tier Rate Limits (8,000 TPM)**: Groq's free tier has an 8,000 tokens-per-minute limit. The app enforces `LLM_TPM_LIMIT=6000` to stay safely below this ceiling. Generating large papers (25+ questions) will pace across several ~40s chunks and may use deterministic backup questions if rate limits are reached; these can be regenerated via "Retry backup questions".
+3. **Cold Starts**: Render free-tier instances sleep after 15 minutes of inactivity. Initial requests can take 40–60 seconds while the container boots; the `--timeout 90` flag prevents Gunicorn from killing worker processes during startup.
+4. **RAM Constraints (512 MB)**: Because document parsing and ML libraries load in memory, keeping Gunicorn at `--workers 1` is strongly recommended on the 512 MB free tier to prevent Out-Of-Memory (OOM) errors.
 
 ---
 
-## Known Limitations / Deferred Items
-- **FastAPI Stub (`/api/syllabus/upload`)**: Unused legacy endpoint in the FastAPI router (dead code kept for existing backend tests).
-- **Session Duration**: Server-side file sessions expire after 2 hours; active browser papers should be saved to the database archive via "Save Paper" for permanent access.
+## Known Limitations
+
+- **Free-Tier LLM Rate Limits**: Due to Groq's 8,000 TPM free-tier limit, large question papers pace across several ~40s chunks and may rely on deterministic backup questions if limits are encountered.
+- **Teacher Review Required**: AI-generated questions should always be reviewed and verified by a qualified instructor before examination use.
+- **Scanned PDFs Unsupported**: PDF parsing requires selectable text streams; scanned, image-only PDFs without OCR text layers are detected and rejected with an explanatory message.
+
